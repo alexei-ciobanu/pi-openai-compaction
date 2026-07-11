@@ -7,5 +7,6 @@
   "artifactRoot": "~/.pi/agent/artifacts/openai-native-compaction",
   "supportedProviders": ["openai", "openai-codex"],
   "supportedApis": ["openai-responses", "openai-codex-responses"],
-  "notifyOnLoad": false
+  "notifyOnLoad": false,
+  "compactRequestTimeoutMs": 120000
 }

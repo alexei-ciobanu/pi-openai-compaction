@@ -1436,8 +1436,9 @@ test("headless native compaction does not append a display marker", async () => 
 	expect(notifications).toEqual([]);
 });
 
-test("unsupported model/provider switching fails open instead of replaying stale native state", async () => {
+test("unsupported model/provider switching fails open with a visible context-loss warning", async () => {
 	const { beforeProviderRequest } = await loadHookHarness();
+	const notifications: Array<{ message: string; level: string }> = [];
 	const matchingModel = { ...defaultModel };
 	const switchedModel = {
 		...defaultModel,
@@ -1474,9 +1475,18 @@ test("unsupported model/provider switching fails open instead of replaying stale
 	);
 	const unsupportedProviderResult = await beforeProviderRequest(
 		{ payload: { ...matchingPayload, model: unsupportedProviderModel.id } },
-		createContext({ branchEntries, model: unsupportedProviderModel, systemPrompt: matchingPayload.instructions }),
+		createContext({
+			branchEntries,
+			model: unsupportedProviderModel,
+			hasUI: true,
+			notifications,
+			systemPrompt: matchingPayload.instructions,
+		}),
 	);
 
 	expect(mismatchedLatestResult).toBeUndefined();
 	expect(unsupportedProviderResult).toBeUndefined();
+	expect(notifications).toHaveLength(1);
+	expect(notifications[0]?.level).toBe("error");
+	expect(notifications[0]?.message).toContain("could not be replayed (unsupported-provider)");
 });

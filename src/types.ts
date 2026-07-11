@@ -4,6 +4,7 @@ export const EXTENSION_ID = "openai-native-compaction";
 export const EXTENSION_SETTINGS_KEY = "openaiNativeCompaction";
 export const EXTENSION_SETTINGS_FILE = "settings.json";
 export const DEFAULT_ARTIFACT_ROOT = "~/.pi/agent/artifacts/openai-native-compaction";
+export const DEFAULT_COMPACT_REQUEST_TIMEOUT_MS = 120_000;
 export const REDACTED_VALUE = "[REDACTED]";
 export const DEFAULT_SUPPORTED_PROVIDERS = ["openai", "openai-codex"] as const;
 export const DEFAULT_SUPPORTED_APIS = ["openai-responses", "openai-codex-responses"] as const;
@@ -34,6 +35,7 @@ export type ExtensionSettings = {
 	supportedProviders: string[];
 	supportedApis: string[];
 	notifyOnLoad: boolean;
+	compactRequestTimeoutMs: number;
 };
 
 export type LoadedExtensionSettings = {
@@ -292,4 +294,5 @@ export const DEFAULT_EXTENSION_SETTINGS: ExtensionSettings = {
 	supportedProviders: [...DEFAULT_SUPPORTED_PROVIDERS],
 	supportedApis: [...DEFAULT_SUPPORTED_APIS],
 	notifyOnLoad: false,
+	compactRequestTimeoutMs: DEFAULT_COMPACT_REQUEST_TIMEOUT_MS,
 };

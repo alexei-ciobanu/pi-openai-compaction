@@ -84,6 +84,7 @@ Default package settings:
   "logProviderPayloads": false,
   "logCompactResponses": false,
   "redactSensitiveData": true,
+  "compactRequestTimeoutMs": 120000,
   "artifactRoot": "~/.pi/agent/artifacts/openai-native-compaction",
   "supportedProviders": ["openai", "openai-codex"],
   "supportedApis": ["openai-responses", "openai-codex-responses"],
@@ -116,6 +117,7 @@ Available environment overrides:
 - `PI_OPENAI_NATIVE_COMPACTION_SUPPORTED_PROVIDERS`
 - `PI_OPENAI_NATIVE_COMPACTION_SUPPORTED_APIS`
 - `PI_OPENAI_NATIVE_COMPACTION_NOTIFY_ON_LOAD`
+- `PI_OPENAI_NATIVE_COMPACTION_COMPACT_REQUEST_TIMEOUT_MS`
 
 ## Debug artifacts
 

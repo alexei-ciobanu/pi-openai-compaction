@@ -33,15 +33,16 @@ import {
 	type NativeCompactionRequestMeta,
 } from "./types";
 
-let latestRequestTemplate: NativeCompactionRequestTemplate | undefined;
-let pendingPiCompactionNativeWindow: {
+const latestRequestTemplates = new Map<string, NativeCompactionRequestTemplate>();
+const pendingPiCompactionNativeWindows = new Map<string, {
 	window: ResponsesInputItem[];
 	provider: string;
 	api: string;
 	baseUrl: string;
 	sessionId?: string;
 	sourceCompactionEntryId?: string;
-} | undefined;
+}>();
+const unsafeReplayWarnings = new Set<string>();
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return !!value && typeof value === "object" && !Array.isArray(value);
@@ -120,6 +121,39 @@ function getSessionId(ctx: ExtensionContext): string | undefined {
 	}
 }
 
+function getSessionStateKey(ctx: ExtensionContext): string | undefined {
+	const sessionId = getSessionId(ctx);
+	if (sessionId) return `id:${sessionId}`;
+	try {
+		const sessionFile = ctx.sessionManager.getSessionFile()?.trim();
+		return sessionFile ? `file:${sessionFile}` : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+function clearSessionTransientState(ctx: ExtensionContext): void {
+	const key = getSessionStateKey(ctx);
+	if (!key) return;
+	latestRequestTemplates.delete(key);
+	pendingPiCompactionNativeWindows.delete(key);
+	for (const warningKey of unsafeReplayWarnings) {
+		if (warningKey.startsWith(`${key}:`)) unsafeReplayWarnings.delete(warningKey);
+	}
+}
+
+function warnUnsafeReplayOnce(ctx: ExtensionContext, reason: string): void {
+	if (!ctx.hasUI) return;
+	const stateKey = getSessionStateKey(ctx);
+	const warningKey = `${stateKey ?? "unknown-session"}:${reason}`;
+	if (unsafeReplayWarnings.has(warningKey)) return;
+	unsafeReplayWarnings.add(warningKey);
+	ctx.ui.notify(
+		`${EXTENSION_ID}: native compacted context could not be replayed (${reason}). Continuing may lose pre-compaction context; switch back to the checkpoint's provider and model.`,
+		"error",
+	);
+}
+
 function cloneCompactedWindow(window: readonly unknown[]): ResponsesInputItem[] | undefined {
 	if (!window.every(isRecord)) return undefined;
 	return window.map((item) => structuredClone(item) as ResponsesInputItem);
@@ -130,7 +164,9 @@ function stashLatestNativeWindowForPiCompactionFallback(args: {
 	branchEntries: ReturnType<ExtensionContext["sessionManager"]["getBranch"]>;
 	runtime: { provider: string; api: string; baseUrl: string };
 }): boolean {
-	pendingPiCompactionNativeWindow = undefined;
+	const stateKey = getSessionStateKey(args.ctx);
+	if (!stateKey) return false;
+	pendingPiCompactionNativeWindows.delete(stateKey);
 	const nativeEntry = resolveLatestNativeCompactionEntry(args.branchEntries, {
 		provider: args.runtime.provider,
 		api: args.runtime.api,
@@ -139,14 +175,14 @@ function stashLatestNativeWindowForPiCompactionFallback(args: {
 	if (!nativeEntry.ok) return false;
 	const compactedWindow = cloneCompactedWindow(normalizeNativeCompactedWindowForReplay(nativeEntry.entry.details.compactedWindow) ?? []);
 	if (!compactedWindow || compactedWindow.length === 0) return false;
-	pendingPiCompactionNativeWindow = {
+	pendingPiCompactionNativeWindows.set(stateKey, {
 		window: compactedWindow,
 		provider: args.runtime.provider,
 		api: args.runtime.api,
 		baseUrl: args.runtime.baseUrl,
 		sessionId: getSessionId(args.ctx),
 		sourceCompactionEntryId: nativeEntry.entry.id,
-	};
+	});
 	return true;
 }
 
@@ -181,17 +217,19 @@ function injectPendingNativeWindowIntoPiCompactionRequest(args: {
 	ctx: ExtensionContext;
 	runtime: { provider: string; api: string; baseUrl: string };
 }): ResponsesCompatibleRequestPayload | undefined {
-	const pending = pendingPiCompactionNativeWindow;
+	const stateKey = getSessionStateKey(args.ctx);
+	if (!stateKey) return undefined;
+	const pending = pendingPiCompactionNativeWindows.get(stateKey);
 	if (!pending || pending.window.length === 0) return undefined;
 	if (!isResponsesCompatiblePayload(args.payload)) return undefined;
 	const sessionId = getSessionId(args.ctx);
 	if (pending.sessionId && pending.sessionId !== sessionId) {
-		pendingPiCompactionNativeWindow = undefined;
+		pendingPiCompactionNativeWindows.delete(stateKey);
 		return undefined;
 	}
 	if (!isPiCompactionSummarizationPayload(args.payload)) return undefined;
 	if (pending.provider !== args.runtime.provider || pending.api !== args.runtime.api || pending.baseUrl !== args.runtime.baseUrl) {
-		pendingPiCompactionNativeWindow = undefined;
+		pendingPiCompactionNativeWindows.delete(stateKey);
 		return undefined;
 	}
 
@@ -203,7 +241,7 @@ function injectPendingNativeWindowIntoPiCompactionRequest(args: {
 		insertAt++;
 	}
 
-	pendingPiCompactionNativeWindow = undefined;
+	pendingPiCompactionNativeWindows.delete(stateKey);
 	return {
 		...args.payload,
 		input: [
@@ -378,6 +416,8 @@ async function handleSessionBeforeCompact(event: SessionBeforeCompactEvent, piCo
 	}
 
 	const requestTemplateIdentity = buildRequestTemplateIdentity(runtime, piContext);
+	const stateKey = getSessionStateKey(piContext);
+	const latestRequestTemplate = stateKey ? latestRequestTemplates.get(stateKey) : undefined;
 	const requestTemplate = isMatchingNativeCompactionRequestTemplate(latestRequestTemplate, requestTemplateIdentity)
 		? latestRequestTemplate
 		: undefined;
@@ -503,6 +543,8 @@ async function handleBeforeProviderRequest(event: BeforeProviderRequestEvent, ct
 		event.payload,
 	);
 	if (resolution.ok === false) {
+		const latestNativeCompaction = findLatestNativeCompactionEntry(ctx.sessionManager.getBranch());
+		if (latestNativeCompaction) warnUnsafeReplayOnce(ctx, resolution.reason);
 		writeDebugArtifact(
 			"provider-request",
 			{
@@ -533,7 +575,8 @@ async function handleBeforeProviderRequest(event: BeforeProviderRequestEvent, ct
 		})
 		: undefined;
 	if (requestTemplate) {
-		latestRequestTemplate = requestTemplate;
+		const stateKey = getSessionStateKey(ctx);
+		if (stateKey) latestRequestTemplates.set(stateKey, requestTemplate);
 	}
 
 	const branchEntries = ctx.sessionManager.getBranch();
@@ -580,6 +623,7 @@ async function handleBeforeProviderRequest(event: BeforeProviderRequestEvent, ct
 		compactionEntry: latestNativeCompactionEntry,
 	});
 	if (!rewrite.ok) {
+		warnUnsafeReplayOnce(ctx, rewrite.reason);
 		writeDebugArtifact(
 			"provider-request",
 			{
@@ -630,6 +674,7 @@ async function handleBeforeProviderRequest(event: BeforeProviderRequestEvent, ct
 
 export default function (pi: ExtensionAPI) {
 	pi.on("session_start", (_event, ctx) => {
+		clearSessionTransientState(ctx);
 		const { settings, warnings } = loadExtensionSettings(ctx.cwd);
 		if (!settings.enabled) return;
 
@@ -661,11 +706,15 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_before_compact", handleSessionBeforeCompact);
 	pi.on("before_provider_request", handleBeforeProviderRequest);
 	pi.on("session_compact", async (event, ctx) => {
-		pendingPiCompactionNativeWindow = undefined;
+		const stateKey = getSessionStateKey(ctx);
+		if (stateKey) pendingPiCompactionNativeWindows.delete(stateKey);
 		if (!event.fromExtension || !isNativeCompactionDetails(event.compactionEntry.details)) return;
 		if (ctx.hasUI) {
 			ctx.ui.notify(NATIVE_COMPACTION_DISPLAY_TEXT, "warning");
 		}
+	});
+	pi.on("session_shutdown", (_event, ctx) => {
+		clearSessionTransientState(ctx);
 	});
 	pi.on("context", async (event) => ({ messages: event.messages.filter((message) => !isNativeCompactionDisplayMessage(message)) }));
 }

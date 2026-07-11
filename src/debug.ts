@@ -18,8 +18,9 @@ const BEARER_RE = /\bBearer\s+[A-Za-z0-9._\-+/=]+/gi;
 const OPENAI_KEY_RE = /\bsk-[A-Za-z0-9\-_]+\b/g;
 const HEADER_TOKEN_RE = /\b(x-api-key|api-key|authorization)\b\s*[:=]\s*[^\s,;]+/gi;
 
-function ensureDir(dirPath: string) {
-	fs.mkdirSync(dirPath, { recursive: true });
+function ensurePrivateDir(dirPath: string) {
+	fs.mkdirSync(dirPath, { recursive: true, mode: 0o700 });
+	fs.chmodSync(dirPath, 0o700);
 }
 
 function toSessionInfo(context: ArtifactContext) {
@@ -128,7 +129,7 @@ function shouldWriteArtifact(kind: DebugArtifactKind, settings: ExtensionSetting
 	}
 }
 
-export function writeDebugArtifact(
+function writeDebugArtifactUnsafe(
 	kind: DebugArtifactKind,
 	data: unknown,
 	settings: ExtensionSettings,
@@ -141,7 +142,10 @@ export function writeDebugArtifact(
 	const sessionInfo = toSessionInfo(context);
 	const paths = resolveArtifactPaths(settings, context);
 	const targetDir = selectArtifactDirectory(paths, kind);
-	ensureDir(targetDir);
+	ensurePrivateDir(paths.rootDir);
+	ensurePrivateDir(path.join(paths.rootDir, "sessions"));
+	ensurePrivateDir(paths.sessionDir);
+	ensurePrivateDir(targetDir);
 
 	const timestamp = new Date().toISOString();
 	const fileName = `${timestamp.replace(/[.:]/g, "-")}-${kind}.json`;
@@ -160,6 +164,21 @@ export function writeDebugArtifact(
 		data: settings.redactSensitiveData ? redactValue(data) : data,
 	};
 
-	fs.writeFileSync(filePath, `${JSON.stringify(envelope, null, 2)}\n`, "utf8");
+	fs.writeFileSync(filePath, `${JSON.stringify(envelope, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+	fs.chmodSync(filePath, 0o600);
 	return filePath;
+}
+
+export function writeDebugArtifact(
+	kind: DebugArtifactKind,
+	data: unknown,
+	settings: ExtensionSettings,
+	context: ArtifactContext,
+): string | undefined {
+	try {
+		return writeDebugArtifactUnsafe(kind, data, settings, context);
+	} catch {
+		// Diagnostics must never break compaction or provider requests.
+		return undefined;
+	}
 }

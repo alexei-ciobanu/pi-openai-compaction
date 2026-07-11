@@ -1,11 +1,17 @@
 import { afterEach, expect, mock, test } from "bun:test";
-import { executeNativeCompaction } from "./compact-client";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { executeNativeCompaction } from "./compact-client.ts?unit-client";
+import { writeDebugArtifact } from "./debug";
 import {
 	applyNativeCompactionRequestTemplate,
 	createNativeCompactionRequestTemplate,
 	isMatchingNativeCompactionRequestTemplate,
 } from "./request-template";
 import { buildCompactUrl, resolveNativeCompactionEnvironment } from "./runtime";
+import { loadExtensionSettings } from "./settings.ts?unit-settings";
+import { DEFAULT_EXTENSION_SETTINGS } from "./types";
 
 const baseModel = {
 	provider: "openai",
@@ -308,6 +314,99 @@ test("executeNativeCompaction propagates resolved request headers and codex auth
 	expect(headers.get("session_id")).toBe("session-compact-123");
 	expect(headers.get("x-client-request-id")).toBe("request-compact-456");
 	expect(headers.get("content-type")).toBe("application/json");
+});
+
+test("executeNativeCompaction aborts a stalled request at the configured timeout", async () => {
+	globalThis.fetch = mock((_url: string | URL | Request, init?: RequestInit) =>
+		new Promise<Response>((_resolve, reject) => {
+			init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
+		}),
+	) as typeof fetch;
+
+	const result = await executeNativeCompaction({
+		runtime: {
+			provider: "openai",
+			api: "openai-responses",
+			apiFamily: "openai-responses",
+			model: "gpt-5-mini",
+			baseUrl: "https://api.openai.com/v1",
+			apiKey: "sk-test",
+			compactPath: "responses/compact",
+			compactUrl: "https://api.openai.com/v1/responses/compact",
+			currentModel: baseModel,
+		},
+		request: {
+			model: "gpt-5-mini",
+			instructions: "compact this",
+			input: [],
+		},
+		settings: {
+			...DEFAULT_EXTENSION_SETTINGS,
+			compactRequestTimeoutMs: 5,
+		},
+	});
+
+	expect(result.ok).toBe(false);
+	if (result.ok) return;
+	expect(result.reason).toBe("timeout");
+});
+
+test("compact request timeout supports environment overrides", () => {
+	const key = "PI_OPENAI_NATIVE_COMPACTION_COMPACT_REQUEST_TIMEOUT_MS";
+	const previous = process.env[key];
+	try {
+		process.env[key] = "4321";
+		expect(loadExtensionSettings().settings.compactRequestTimeoutMs).toBe(4321);
+	} finally {
+		if (previous === undefined) delete process.env[key];
+		else process.env[key] = previous;
+	}
+});
+
+test("debug artifacts use private directory and file permissions", () => {
+	const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "pi-native-compact-artifacts-"));
+	try {
+		const artifactRoot = path.join(tempRoot, "artifacts");
+		const artifactPath = writeDebugArtifact(
+			"lifecycle",
+			{ event: "permissions-test" },
+			{
+				...DEFAULT_EXTENSION_SETTINGS,
+				debug: true,
+				artifactRoot,
+			},
+			{ cwd: tempRoot, sessionId: "session-test" },
+		);
+
+		expect(artifactPath).toBeDefined();
+		expect(fs.statSync(artifactRoot).mode & 0o777).toBe(0o700);
+		expect(fs.statSync(path.dirname(artifactPath!)).mode & 0o777).toBe(0o700);
+		expect(fs.statSync(artifactPath!).mode & 0o777).toBe(0o600);
+	} finally {
+		fs.rmSync(tempRoot, { recursive: true, force: true });
+	}
+});
+
+test("debug artifact failures do not escape into compaction hooks", () => {
+	const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "pi-native-compact-artifact-failure-"));
+	try {
+		const artifactRoot = path.join(tempRoot, "not-a-directory");
+		fs.writeFileSync(artifactRoot, "occupied");
+		expect(
+			writeDebugArtifact(
+				"lifecycle",
+				{ event: "failure-test" },
+				{
+					...DEFAULT_EXTENSION_SETTINGS,
+					debug: true,
+					artifactRoot,
+				},
+				{ cwd: tempRoot, sessionId: "session-test" },
+			),
+		).toBeUndefined();
+	} finally {
+		fs.rmSync(tempRoot, { recursive: true, force: true });
+	}
 });
 
 test("compaction window drops transient goal continuation and UI custom messages", async () => {

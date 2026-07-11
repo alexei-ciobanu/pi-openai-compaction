@@ -2,7 +2,11 @@ import { randomUUID } from "node:crypto";
 import { writeDebugArtifact } from "./debug";
 import type { NativeCompactionRuntime } from "./runtime";
 import type { NativeCompactionRequestBody } from "./serializer";
-import type { ArtifactContext, ExtensionSettings } from "./types";
+import {
+	DEFAULT_COMPACT_REQUEST_TIMEOUT_MS,
+	type ArtifactContext,
+	type ExtensionSettings,
+} from "./types";
 
 const JSON_CONTENT_TYPE = "application/json";
 
@@ -15,6 +19,7 @@ type CompactResponseEnvelope = {
 
 export type NativeCompactionClientFailureReason =
 	| "aborted"
+	| "timeout"
 	| "network-error"
 	| "non-2xx"
 	| "empty-body"
@@ -187,8 +192,18 @@ export async function executeNativeCompaction(
 ): Promise<NativeCompactionClientResult> {
 	const { runtime, request, signal, settings, context, sessionId, clientRequestId } = options;
 	const headers = toHeaders(runtime, { sessionId, clientRequestId });
+	const requestController = new AbortController();
+	let timedOut = false;
+	const abortFromCaller = () => requestController.abort(signal?.reason);
+	if (signal) signal.addEventListener("abort", abortFromCaller, { once: true });
+	const timeout = setTimeout(() => {
+		timedOut = true;
+		requestController.abort(new DOMException("Native compaction request timed out", "TimeoutError"));
+	}, settings?.compactRequestTimeoutMs ?? DEFAULT_COMPACT_REQUEST_TIMEOUT_MS);
 
 	if (signal?.aborted) {
+		clearTimeout(timeout);
+		signal.removeEventListener("abort", abortFromCaller);
 		const aborted: NativeCompactionClientFailure = {
 			ok: false,
 			reason: "aborted",
@@ -213,7 +228,7 @@ export async function executeNativeCompaction(
 			method: "POST",
 			headers,
 			body: JSON.stringify(request),
-			signal,
+			signal: requestController.signal,
 		});
 		const responseText = await response.text();
 		const responseHeaders: Record<string, string> = {};
@@ -402,7 +417,13 @@ export async function executeNativeCompaction(
 		);
 		return success;
 	} catch (error) {
-		const failure: NativeCompactionClientFailure = isAbortError(error)
+		const failure: NativeCompactionClientFailure = timedOut
+			? {
+				ok: false,
+				reason: "timeout",
+				errorMessage: error instanceof Error ? error.message : String(error),
+			}
+			: isAbortError(error)
 			? {
 				ok: false,
 				reason: "aborted",
@@ -426,5 +447,8 @@ export async function executeNativeCompaction(
 			context,
 		);
 		return failure;
+	} finally {
+		clearTimeout(timeout);
+		if (signal) signal.removeEventListener("abort", abortFromCaller);
 	}
 }

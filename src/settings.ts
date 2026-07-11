@@ -64,6 +64,13 @@ function toBoolean(value: unknown, fieldPath: string, warnings: string[]): boole
 	return undefined;
 }
 
+function toPositiveInteger(value: unknown, fieldPath: string, warnings: string[]): number | undefined {
+	if (value === undefined) return undefined;
+	if (typeof value === "number" && Number.isSafeInteger(value) && value > 0) return value;
+	warnings.push(`Ignoring ${fieldPath}: expected a positive integer.`);
+	return undefined;
+}
+
 function toStringArray(value: unknown, fieldPath: string, warnings: string[]): string[] | undefined {
 	if (value === undefined) return undefined;
 	if (!Array.isArray(value) || value.some((item) => typeof item !== "string" || item.trim().length === 0)) {
@@ -98,6 +105,11 @@ function readConfigBlock(
 	resolved.logCompactResponses = toBoolean(config.logCompactResponses, `${blockPath}.logCompactResponses`, warnings);
 	resolved.redactSensitiveData = toBoolean(config.redactSensitiveData, `${blockPath}.redactSensitiveData`, warnings);
 	resolved.notifyOnLoad = toBoolean(config.notifyOnLoad, `${blockPath}.notifyOnLoad`, warnings);
+	resolved.compactRequestTimeoutMs = toPositiveInteger(
+		config.compactRequestTimeoutMs,
+		`${blockPath}.compactRequestTimeoutMs`,
+		warnings,
+	);
 
 	const artifactPathValue = config.artifactRoot ?? config.artifactDir;
 	if (artifactPathValue !== undefined) {
@@ -134,6 +146,12 @@ function applyEnvOverrides(settings: ExtensionSettings): ExtensionSettings {
 	};
 
 	const artifactRoot = process.env[`${ENV_PREFIX}ARTIFACT_ROOT`]?.trim();
+	const timeoutValue = process.env[`${ENV_PREFIX}COMPACT_REQUEST_TIMEOUT_MS`]?.trim();
+	const parsedTimeout = timeoutValue ? Number(timeoutValue) : undefined;
+	const compactRequestTimeoutMs =
+		parsedTimeout !== undefined && Number.isSafeInteger(parsedTimeout) && parsedTimeout > 0
+			? parsedTimeout
+			: settings.compactRequestTimeoutMs;
 	return {
 		...settings,
 		enabled: resolveEnvBoolean("ENABLED") ?? settings.enabled,
@@ -142,6 +160,7 @@ function applyEnvOverrides(settings: ExtensionSettings): ExtensionSettings {
 		logCompactResponses: resolveEnvBoolean("LOG_COMPACT_RESPONSES") ?? settings.logCompactResponses,
 		redactSensitiveData: resolveEnvBoolean("REDACT_SENSITIVE_DATA") ?? settings.redactSensitiveData,
 		notifyOnLoad: resolveEnvBoolean("NOTIFY_ON_LOAD") ?? settings.notifyOnLoad,
+		compactRequestTimeoutMs,
 		artifactRoot:
 			typeof artifactRoot === "string" && artifactRoot.length > 0
 				? resolveConfiguredPath(artifactRoot, process.cwd())
