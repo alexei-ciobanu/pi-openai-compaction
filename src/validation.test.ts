@@ -7,6 +7,7 @@ import {
 	createNativeCompactionDetails,
 	type ExtensionSettings,
 } from "./types";
+import { registerNativeCompactionTransport, type NativeCompactionTransportReplayPlan } from "./transport";
 
 type AssistantPhase = "commentary" | "final_answer";
 
@@ -1489,4 +1490,54 @@ test("unsupported model/provider switching fails open with a visible context-los
 	expect(notifications).toHaveLength(1);
 	expect(notifications[0]?.level).toBe("error");
 	expect(notifications[0]?.message).toContain("could not be replayed (unsupported-provider)");
+});
+
+test("custom compact transport receives native replay prepared from Pi context", async () => {
+	const plans: Array<NativeCompactionTransportReplayPlan | undefined> = [];
+	const relayModel: TestModel = {
+		...defaultModel,
+		provider: "codex-relay-e2ee",
+		api: "codex-relay-e2ee-v1",
+		id: "gpt-5.6-luna",
+		baseUrl: "http://127.0.0.1:8787",
+	};
+	const adapter = {
+		id: "validation-e2ee-transport",
+		provider: relayModel.provider,
+		apiFamily: "openai-codex-responses" as const,
+		executeCompact: async () => ({ status: 200, bodyText: "{}" }),
+		setReplayPlan: (_sessionId: string, plan: NativeCompactionTransportReplayPlan | undefined) => plans.push(plan),
+	};
+	const unregister = registerNativeCompactionTransport(adapter);
+	try {
+		const { context } = await loadHookHarness();
+		expect(context).toBeDefined();
+		const kept = createUserEntry("relay_kept", "Old kept context");
+		const compaction = createCompactionEntry({
+			id: "relay_compaction",
+			firstKeptEntryId: kept.id,
+			model: relayModel,
+			compactedWindow: [{ type: "compaction", encrypted_content: "relay-opaque" }],
+		});
+		if (!compaction.details) throw new Error("Expected native compaction details");
+		compaction.details.api = "openai-codex-responses";
+		const live = createUserEntry("relay_live", "New live request");
+		const branchEntries = [kept, compaction, live];
+		await context!(
+			{ messages: [createCompactionSummaryMessage(compaction), toReplayMessage(kept), toReplayMessage(live)] },
+			createContext({ branchEntries, model: relayModel }),
+		);
+
+		expect(plans.at(-1)).toEqual({
+			version: 1,
+			mode: "replace",
+			model: relayModel.id,
+			input: [
+				{ type: "compaction", encrypted_content: "relay-opaque" },
+				{ role: "user", content: [{ type: "input_text", text: "New live request" }] },
+			],
+		});
+	} finally {
+		unregister();
+	}
 });

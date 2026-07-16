@@ -21,8 +21,13 @@ import {
 	type NativeCompactionRequestTemplateIdentity,
 } from "./request-template";
 import { isResponsesCompatiblePayload, resolveNativeCompactionEnvironment, type ResponsesCompatibleRequestPayload } from "./runtime";
-import { serializeMessagesToCompactRequest, type ResponsesInputItem } from "./serializer";
+import {
+	serializeMessagesToCompactRequest,
+	serializeMessagesToResponsesInput,
+	type ResponsesInputItem,
+} from "./serializer";
 import { loadExtensionSettings } from "./settings";
+import { getNativeCompactionTransport } from "./transport";
 import {
 	createNativeCompactionDetails,
 	createNativeCompactionShimResult,
@@ -672,6 +677,109 @@ async function handleBeforeProviderRequest(event: BeforeProviderRequestEvent, ct
 	return rewrite.rewrittenPayload;
 }
 
+async function handleContextForTransportReplay(
+	event: { messages: SessionContextMessages },
+	ctx: ExtensionContext,
+): Promise<{ messages: SessionContextMessages }> {
+	const messages = event.messages.filter((message) => !isNativeCompactionDisplayMessage(message)) as SessionContextMessages;
+	const sessionId = getSessionId(ctx);
+	const provider = ctx.model?.provider;
+	const transport = provider ? getNativeCompactionTransport(provider) : undefined;
+	if (!transport?.setReplayPlan || !sessionId) return { messages };
+
+	const clearPlan = () => transport.setReplayPlan?.(sessionId, undefined);
+	const { settings } = loadExtensionSettings(ctx.cwd);
+	if (!settings.enabled) {
+		clearPlan();
+		return { messages };
+	}
+
+	const resolution = await resolveNativeCompactionEnvironment(ctx, {
+		enabled: settings.enabled,
+		supportedProviders: settings.supportedProviders,
+		supportedApis: settings.supportedApis,
+	});
+	if (!resolution.ok || resolution.runtime.compactTransport !== transport) {
+		clearPlan();
+		return { messages };
+	}
+
+	const runtime = resolution.runtime;
+	const stateKey = getSessionStateKey(ctx);
+	const pending = stateKey ? pendingPiCompactionNativeWindows.get(stateKey) : undefined;
+	if (pending) {
+		if (
+			pending.provider === runtime.provider &&
+			pending.api === runtime.api &&
+			pending.baseUrl === runtime.baseUrl &&
+			(!pending.sessionId || pending.sessionId === sessionId)
+		) {
+			transport.setReplayPlan(sessionId, {
+				version: 1,
+				mode: "inject",
+				model: runtime.model,
+				compactedWindow: pending.window.map((item) => structuredClone(item)),
+			});
+			if (stateKey) pendingPiCompactionNativeWindows.delete(stateKey);
+			return { messages };
+		}
+		if (stateKey) pendingPiCompactionNativeWindows.delete(stateKey);
+	}
+
+	const branchEntries = ctx.sessionManager.getBranch();
+	const latestNativeCompaction = resolveLatestNativeCompactionEntry(branchEntries, {
+		provider: runtime.provider,
+		api: runtime.api,
+		model: runtime.model,
+		baseUrl: runtime.baseUrl,
+	});
+	const nativeEntry = latestNativeCompaction.ok
+		? latestNativeCompaction.entry
+		: latestNativeCompaction.reason === "latest-compaction-not-native"
+			? findLatestNativeCompactionEntry(branchEntries, {
+				provider: runtime.provider,
+				api: runtime.api,
+				model: runtime.model,
+				baseUrl: runtime.baseUrl,
+			  })
+			: undefined;
+	if (!nativeEntry) {
+		clearPlan();
+		if (findLatestNativeCompactionEntry(branchEntries)) {
+			warnUnsafeReplayOnce(
+				ctx,
+				latestNativeCompaction.ok ? "missing-native-entry" : latestNativeCompaction.reason,
+			);
+		}
+		return { messages };
+	}
+
+	const virtualPayload: ResponsesCompatibleRequestPayload = {
+		model: runtime.model,
+		instructions: ctx.getSystemPrompt(),
+		input: serializeMessagesToResponsesInput(runtime.currentModel, messages),
+	};
+	const rewrite = rewriteResponsesPayloadWithNativeReplay({
+		model: runtime.currentModel,
+		payload: virtualPayload,
+		branchEntries,
+		compactionEntry: nativeEntry,
+	});
+	if (!rewrite.ok) {
+		clearPlan();
+		warnUnsafeReplayOnce(ctx, rewrite.reason);
+		return { messages };
+	}
+
+	transport.setReplayPlan(sessionId, {
+		version: 1,
+		mode: "replace",
+		model: runtime.model,
+		input: rewrite.rewrittenPayload.input.map((item) => structuredClone(item)),
+	});
+	return { messages };
+}
+
 export default function (pi: ExtensionAPI) {
 	pi.on("session_start", (_event, ctx) => {
 		clearSessionTransientState(ctx);
@@ -716,5 +824,5 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_shutdown", (_event, ctx) => {
 		clearSessionTransientState(ctx);
 	});
-	pi.on("context", async (event) => ({ messages: event.messages.filter((message) => !isNativeCompactionDisplayMessage(message)) }));
+	pi.on("context", handleContextForTransportReplay);
 }

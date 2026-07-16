@@ -13,10 +13,15 @@ This package preserves the raw compacted window returned by OpenAI's compact end
 This package is intentionally narrow.
 
 - **Minimum Pi version:** `@earendil-works/pi-coding-agent >= 0.79.10`
-- **Providers:** `openai`, `openai-codex`
+- **Providers:** `openai`, `openai-codex`, plus providers that register a native-compaction transport adapter
 - **APIs:** `openai-responses`, `openai-codex-responses`
 - **Failure mode:** fail open back to normal Pi behavior
 - **Persistence model:** store the raw compacted window in `CompactionEntry.details`
+
+The `codex-relay-e2ee` Pi extension registers such an adapter. Its compact request,
+compact response, and opaque replay plan remain inside the relay's authenticated
+encryption protocol; the relay applies replay only after constructing the real
+Codex Responses payload on the OAuth host.
 
 ## How it works
 
@@ -36,6 +41,8 @@ The extension uses two hooks:
 3. `session_compact` / `context`
    - add a visible native-compaction marker to the session
 - keep that marker out of LLM context and replay payloads
+- prepare encrypted replay plans for custom transports whose provider payload is
+  built on another host
 
 The extension does not schedule continuations or retries. It relies on Pi core's
 `willRetry` coordination so packages such as `pi-codex-goals` and `pi-retry` can
@@ -152,6 +159,7 @@ package-root/
 ├── src/
 │   ├── extension-runtime.ts    # hook registration and top-level wiring
 │   ├── settings.ts             # layered settings loader + env overrides
+│   ├── transport.ts            # opt-in custom-provider compact/replay transport registry
 │   ├── compaction-output.ts    # compact endpoint output sanitization helpers
 │   ├── debug.ts                # artifact writing + redaction helpers
 │   ├── runtime.ts              # provider/api/model/baseUrl/apiKey resolution

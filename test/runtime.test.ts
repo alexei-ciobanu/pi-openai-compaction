@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { resolveNativeCompactionEnvironment } from "../src/runtime";
+import { registerNativeCompactionTransport } from "../src/transport";
 
 describe("resolveNativeCompactionEnvironment", () => {
 	test("uses getApiKeyAndHeaders to resolve request auth", async () => {
@@ -119,5 +120,43 @@ describe("resolveNativeCompactionEnvironment", () => {
 				compactUrl: "https://proxy.example.com/v1/responses/compact",
 			}),
 		});
+	});
+
+	test("accepts a custom E2EE provider through an explicitly registered compact transport", async () => {
+		const adapter = {
+			id: "test-e2ee-transport",
+			provider: "codex-relay-e2ee",
+			apiFamily: "openai-codex-responses" as const,
+			executeCompact: async () => ({ status: 200, bodyText: "{}" }),
+		};
+		const unregister = registerNativeCompactionTransport(adapter);
+		try {
+			const resolution = await resolveNativeCompactionEnvironment({
+				model: {
+					provider: "codex-relay-e2ee",
+					api: "codex-relay-e2ee-v1",
+					id: "gpt-5.6-luna",
+					baseUrl: "http://127.0.0.1:8787",
+				},
+				modelRegistry: {
+					async getApiKeyAndHeaders() {
+						return { ok: true, apiKey: undefined, headers: undefined };
+					},
+				},
+			} as any);
+
+			expect(resolution).toEqual({
+				ok: true,
+				runtime: expect.objectContaining({
+					provider: "codex-relay-e2ee",
+					api: "openai-codex-responses",
+					model: "gpt-5.6-luna",
+					baseUrl: "http://127.0.0.1:8787",
+					compactTransport: adapter,
+				}),
+			});
+		} finally {
+			unregister();
+		}
 	});
 });

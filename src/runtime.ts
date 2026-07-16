@@ -1,5 +1,9 @@
 import type { Api, Model } from "@mariozechner/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import {
+	getNativeCompactionTransport,
+	type NativeCompactionTransportAdapter,
+} from "./transport.ts";
 
 export const DEFAULT_SUPPORTED_PROVIDERS = ["openai", "openai-codex"] as const;
 export const DEFAULT_SUPPORTED_APIS = ["openai-responses", "openai-codex-responses"] as const;
@@ -46,6 +50,7 @@ export type NativeCompactionRuntime = {
 	compactUrl: string;
 	payload?: ResponsesCompatibleRequestPayload;
 	currentModel: RuntimeModel;
+	compactTransport?: NativeCompactionTransportAdapter;
 };
 
 export type NativeCompactionEnvironmentFailure = {
@@ -195,7 +200,8 @@ export async function resolveNativeCompactionEnvironment(
 	}
 
 	const supportedProviders = normalizeConfiguredSet(options.supportedProviders, DEFAULT_SUPPORTED_PROVIDERS);
-	if (!supportedProviders.has(descriptor.provider)) {
+	const compactTransport = getNativeCompactionTransport(descriptor.provider);
+	if (!supportedProviders.has(descriptor.provider) && !compactTransport) {
 		return {
 			ok: false,
 			reason: "unsupported-provider",
@@ -204,8 +210,8 @@ export async function resolveNativeCompactionEnvironment(
 	}
 
 	const supportedApis = normalizeConfiguredSet(options.supportedApis, DEFAULT_SUPPORTED_APIS);
-	const apiFamily = resolveResponsesApiFamily(descriptor.api, descriptor.provider);
-	if (!apiFamily || (!supportedApis.has(descriptor.api) && !supportedApis.has(apiFamily))) {
+	const apiFamily = compactTransport?.apiFamily ?? resolveResponsesApiFamily(descriptor.api, descriptor.provider);
+	if (!apiFamily || (!compactTransport && !supportedApis.has(descriptor.api) && !supportedApis.has(apiFamily))) {
 		return {
 			ok: false,
 			reason: "unsupported-api",
@@ -246,7 +252,7 @@ export async function resolveNativeCompactionEnvironment(
 	const hasAuthorizationHeader = Object.entries(headers ?? {}).some(
 		([key, value]) => key.toLowerCase() === "authorization" && value.trim().length > 0,
 	);
-	if (!apiKey && !hasAuthorizationHeader) {
+	if (!compactTransport && !apiKey && !hasAuthorizationHeader) {
 		return {
 			ok: false,
 			reason: "missing-api-key",
@@ -268,6 +274,7 @@ export async function resolveNativeCompactionEnvironment(
 			compactUrl: buildCompactUrl(descriptor.baseUrl, apiFamily),
 			payload: requestPayload,
 			currentModel,
+			compactTransport,
 		},
 	};
 }

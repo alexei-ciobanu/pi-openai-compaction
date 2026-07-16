@@ -224,19 +224,41 @@ export async function executeNativeCompaction(
 	}
 
 	try {
-		const response = await fetch(runtime.compactUrl, {
-			method: "POST",
-			headers,
-			body: JSON.stringify(request),
-			signal: requestController.signal,
-		});
-		const responseText = await response.text();
-		const responseHeaders: Record<string, string> = {};
-		response.headers.forEach((value, key) => {
-			responseHeaders[key] = value;
-		});
+		const transportResponse = runtime.compactTransport
+			? await runtime.compactTransport.executeCompact({
+				model: runtime.model,
+				request,
+				signal: requestController.signal,
+				sessionId,
+				clientRequestId,
+			})
+			: undefined;
+		let responseStatus: number;
+		let responseOk: boolean;
+		let responseText: string;
+		let responseHeaders: Record<string, string>;
+		if (transportResponse) {
+			responseStatus = transportResponse.status;
+			responseOk = responseStatus >= 200 && responseStatus < 300;
+			responseText = transportResponse.bodyText;
+			responseHeaders = transportResponse.headers ?? {};
+		} else {
+			const response = await fetch(runtime.compactUrl, {
+				method: "POST",
+				headers,
+				body: JSON.stringify(request),
+				signal: requestController.signal,
+			});
+			responseStatus = response.status;
+			responseOk = response.ok;
+			responseText = await response.text();
+			responseHeaders = {};
+			response.headers.forEach((value, key) => {
+				responseHeaders[key] = value;
+			});
+		}
 
-		if (!response.ok) {
+		if (!responseOk) {
 			let responseJson: unknown;
 			if (responseText.trim().length > 0) {
 				try {
@@ -249,7 +271,7 @@ export async function executeNativeCompaction(
 			const failure: NativeCompactionClientFailure = {
 				ok: false,
 				reason: "non-2xx",
-				status: response.status,
+				status: responseStatus,
 				responseText: responseText || undefined,
 				responseJson,
 			};
@@ -261,7 +283,7 @@ export async function executeNativeCompaction(
 						body: request,
 					},
 					response: {
-						status: response.status,
+						status: responseStatus,
 						headers: responseHeaders,
 						body: responseJson ?? responseText,
 					},
@@ -277,7 +299,7 @@ export async function executeNativeCompaction(
 			const failure: NativeCompactionClientFailure = {
 				ok: false,
 				reason: "empty-body",
-				status: response.status,
+				status: responseStatus,
 			};
 			writeCompactArtifact(
 				{
@@ -287,7 +309,7 @@ export async function executeNativeCompaction(
 						body: request,
 					},
 					response: {
-						status: response.status,
+						status: responseStatus,
 						headers: responseHeaders,
 						body: responseText,
 					},
@@ -306,7 +328,7 @@ export async function executeNativeCompaction(
 			const failure: NativeCompactionClientFailure = {
 				ok: false,
 				reason: "invalid-json",
-				status: response.status,
+				status: responseStatus,
 				errorMessage: error instanceof Error ? error.message : String(error),
 				responseText,
 			};
@@ -318,7 +340,7 @@ export async function executeNativeCompaction(
 						body: request,
 					},
 					response: {
-						status: response.status,
+						status: responseStatus,
 						headers: responseHeaders,
 						body: responseText,
 					},
@@ -334,7 +356,7 @@ export async function executeNativeCompaction(
 			const failure: NativeCompactionClientFailure = {
 				ok: false,
 				reason: "malformed-response",
-				status: response.status,
+				status: responseStatus,
 				responseJson: parsed,
 			};
 			writeCompactArtifact(
@@ -345,7 +367,7 @@ export async function executeNativeCompaction(
 						body: request,
 					},
 					response: {
-						status: response.status,
+						status: responseStatus,
 						headers: responseHeaders,
 						body: parsed,
 					},
@@ -361,7 +383,7 @@ export async function executeNativeCompaction(
 			const failure: NativeCompactionClientFailure = {
 				ok: false,
 				reason: "empty-output",
-				status: response.status,
+				status: responseStatus,
 				responseJson: parsed,
 			};
 			writeCompactArtifact(
@@ -372,7 +394,7 @@ export async function executeNativeCompaction(
 						body: request,
 					},
 					response: {
-						status: response.status,
+						status: responseStatus,
 						headers: responseHeaders,
 						body: parsed,
 					},
@@ -386,7 +408,7 @@ export async function executeNativeCompaction(
 
 		const success: NativeCompactionClientSuccess = {
 			ok: true,
-			status: response.status,
+			status: responseStatus,
 			compactedWindow: [...parsed.output],
 			compactResponseId: typeof parsed.id === "string" && parsed.id.trim() ? parsed.id.trim() : undefined,
 			createdAt: normalizeResponseTimestamp(parsed.created_at),
@@ -400,7 +422,7 @@ export async function executeNativeCompaction(
 					body: request,
 				},
 				response: {
-					status: response.status,
+					status: responseStatus,
 					headers: responseHeaders,
 					body: parsed,
 				},

@@ -316,6 +316,49 @@ test("executeNativeCompaction propagates resolved request headers and codex auth
 	expect(headers.get("content-type")).toBe("application/json");
 });
 
+test("executeNativeCompaction uses a registered encrypted transport instead of direct fetch", async () => {
+	let transportArgs: Record<string, unknown> | undefined;
+	globalThis.fetch = mock(async () => {
+		throw new Error("direct fetch must not be used");
+	}) as typeof fetch;
+	const compactTransport = {
+		id: "test-encrypted-transport",
+		provider: "codex-relay-e2ee",
+		apiFamily: "openai-codex-responses" as const,
+		async executeCompact(args: Record<string, unknown>) {
+			transportArgs = args;
+			return {
+				status: 200,
+				headers: { "content-type": "application/json" },
+				bodyText: JSON.stringify({ id: "cmp_e2ee", output: [{ type: "compaction", encrypted_content: "opaque" }] }),
+			};
+		},
+	};
+	const result = await executeNativeCompaction({
+		sessionId: "session-e2ee",
+		clientRequestId: "request-e2ee",
+		runtime: {
+			provider: "codex-relay-e2ee",
+			api: "openai-codex-responses",
+			apiFamily: "openai-codex-responses",
+			model: "gpt-5.6-luna",
+			baseUrl: "http://127.0.0.1:8787",
+			compactPath: "codex/responses/compact",
+			compactUrl: "http://127.0.0.1:8787/codex/responses/compact",
+			compactTransport,
+			currentModel: { ...baseModel, provider: "codex-relay-e2ee", api: "codex-relay-e2ee-v1", id: "gpt-5.6-luna" },
+		},
+		request: { model: "gpt-5.6-luna", instructions: "compact", input: [] },
+	});
+
+	expect(result.ok).toBe(true);
+	expect(transportArgs).toEqual(expect.objectContaining({
+		model: "gpt-5.6-luna",
+		sessionId: "session-e2ee",
+		clientRequestId: "request-e2ee",
+	}));
+});
+
 test("executeNativeCompaction aborts a stalled request at the configured timeout", async () => {
 	globalThis.fetch = mock((_url: string | URL | Request, init?: RequestInit) =>
 		new Promise<Response>((_resolve, reject) => {
