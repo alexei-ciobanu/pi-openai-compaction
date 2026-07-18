@@ -91,7 +91,7 @@ export type ResponsesInputItem =
 export type NativeCompactionRequestBody = {
 	model: string;
 	input: ResponsesInputItem[];
-	instructions: string;
+	instructions?: string;
 	tools?: unknown;
 	parallel_tool_calls?: unknown;
 	reasoning?: unknown;

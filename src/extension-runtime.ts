@@ -9,7 +9,7 @@ import { sanitizeCompactedWindow, summarizeCompactionOutputForDiagnostics } from
 import { writeDebugArtifact } from "./debug";
 import { findLatestNativeCompactionEntry, resolveLatestNativeCompactionEntry } from "./details-store";
 import {
-	normalizeNativeCompactedWindowForReplay,
+	prepareNativeCompactedWindowForReplay,
 	rewriteResponsesPayloadWithNativeReplay,
 	serializeLiveTailToResponsesInput,
 } from "./payload-rewrite";
@@ -24,10 +24,11 @@ import { isResponsesCompatiblePayload, resolveNativeCompactionEnvironment, type 
 import {
 	serializeMessagesToCompactRequest,
 	serializeMessagesToResponsesInput,
+	type NativeCompactionRequestBody,
 	type ResponsesInputItem,
 } from "./serializer";
 import { loadExtensionSettings } from "./settings";
-import { getNativeCompactionTransport } from "./transport";
+import { getNativeCompactionTransport, type NativeCompactionReplayPolicy } from "./transport";
 import {
 	createNativeCompactionDetails,
 	createNativeCompactionShimResult,
@@ -168,6 +169,7 @@ function stashLatestNativeWindowForPiCompactionFallback(args: {
 	ctx: ExtensionContext;
 	branchEntries: ReturnType<ExtensionContext["sessionManager"]["getBranch"]>;
 	runtime: { provider: string; api: string; baseUrl: string };
+	replayPolicy: NativeCompactionReplayPolicy;
 }): boolean {
 	const stateKey = getSessionStateKey(args.ctx);
 	if (!stateKey) return false;
@@ -178,7 +180,12 @@ function stashLatestNativeWindowForPiCompactionFallback(args: {
 		baseUrl: args.runtime.baseUrl,
 	});
 	if (!nativeEntry.ok) return false;
-	const compactedWindow = cloneCompactedWindow(normalizeNativeCompactedWindowForReplay(nativeEntry.entry.details.compactedWindow) ?? []);
+	const compactedWindow = cloneCompactedWindow(
+		prepareNativeCompactedWindowForReplay(
+			nativeEntry.entry.details.compactedWindow,
+			args.replayPolicy,
+		) ?? [],
+	);
 	if (!compactedWindow || compactedWindow.length === 0) return false;
 	pendingPiCompactionNativeWindows.set(stateKey, {
 		window: compactedWindow,
@@ -220,7 +227,7 @@ function isPiCompactionSummarizationPayload(payload: ResponsesCompatibleRequestP
 function injectPendingNativeWindowIntoPiCompactionRequest(args: {
 	payload: unknown;
 	ctx: ExtensionContext;
-	runtime: { provider: string; api: string; baseUrl: string };
+	runtime: { provider: string; api: string; baseUrl: string; replayPolicy: NativeCompactionReplayPolicy };
 }): ResponsesCompatibleRequestPayload | undefined {
 	const stateKey = getSessionStateKey(args.ctx);
 	if (!stateKey) return undefined;
@@ -240,10 +247,12 @@ function injectPendingNativeWindowIntoPiCompactionRequest(args: {
 
 	const input = [...args.payload.input];
 	let insertAt = 0;
-	while (insertAt < input.length) {
-		const item = input[insertAt];
-		if (!isRecord(item) || (item.role !== "system" && item.role !== "developer")) break;
-		insertAt++;
+	if (args.runtime.replayPolicy === "codex-fresh-context") {
+		while (insertAt < input.length) {
+			const item = input[insertAt];
+			if (!isRecord(item) || (item.role !== "system" && item.role !== "developer")) break;
+			insertAt++;
+		}
 	}
 
 	pendingPiCompactionNativeWindows.delete(stateKey);
@@ -311,6 +320,22 @@ function buildCompactionInstructions(
 	}
 
 	return sections.join("\n\n");
+}
+
+function applyCompactionRequestPolicy(args: {
+	runtime: { replayPolicy: NativeCompactionReplayPolicy };
+	request: NativeCompactionRequestBody;
+	requestSource: "session-context" | "latest-native-replay" | "non-native-compaction-context";
+}): NativeCompactionRequestBody {
+	if (args.runtime.replayPolicy !== "xai-compaction-head") return args.request;
+
+	const { instructions, ...requestWithoutInstructions } = args.request;
+	if (args.requestSource === "latest-native-replay" || !instructions) return requestWithoutInstructions;
+
+	return {
+		...requestWithoutInstructions,
+		input: [{ role: "system", content: instructions }, ...requestWithoutInstructions.input],
+	};
 }
 
 async function handleSessionBeforeCompact(event: SessionBeforeCompactEvent, piContext: ExtensionContext) {
@@ -382,7 +407,10 @@ async function handleSessionBeforeCompact(event: SessionBeforeCompactEvent, piCo
 	let requestSource: "session-context" | "latest-native-replay" | "non-native-compaction-context";
 	let request = undefined as ReturnType<typeof serializeMessagesToCompactRequest> | undefined;
 	if (latestNativeCompaction.ok) {
-		const compactedWindow = normalizeNativeCompactedWindowForReplay(latestNativeCompaction.entry.details.compactedWindow);
+		const compactedWindow = prepareNativeCompactedWindowForReplay(
+			latestNativeCompaction.entry.details.compactedWindow,
+			runtime.replayPolicy,
+		);
 		if (!compactedWindow) {
 			writeDebugArtifact(
 				"compaction-event",
@@ -426,7 +454,10 @@ async function handleSessionBeforeCompact(event: SessionBeforeCompactEvent, piCo
 	const requestTemplate = isMatchingNativeCompactionRequestTemplate(latestRequestTemplate, requestTemplateIdentity)
 		? latestRequestTemplate
 		: undefined;
-	const compactRequest = applyNativeCompactionRequestTemplate(request, requestTemplate);
+	const compactRequest = applyNativeCompactionRequestTemplate(
+		applyCompactionRequestPolicy({ runtime, request, requestSource }),
+		requestTemplate,
+	);
 
 	const compactResult = await executeNativeCompaction({
 		runtime,
@@ -442,6 +473,7 @@ async function handleSessionBeforeCompact(event: SessionBeforeCompactEvent, piCo
 			ctx: piContext,
 			branchEntries,
 			runtime,
+			replayPolicy: runtime.replayPolicy,
 		});
 		writeDebugArtifact(
 			"compaction-event",
@@ -626,6 +658,7 @@ async function handleBeforeProviderRequest(event: BeforeProviderRequestEvent, ct
 		payload: runtime.payload,
 		branchEntries,
 		compactionEntry: latestNativeCompactionEntry,
+		replayPolicy: runtime.replayPolicy,
 	});
 	if (!rewrite.ok) {
 		warnUnsafeReplayOnce(ctx, rewrite.reason);
@@ -715,7 +748,7 @@ async function handleContextForTransportReplay(
 			(!pending.sessionId || pending.sessionId === sessionId)
 		) {
 			transport.setReplayPlan(sessionId, {
-				version: 1,
+				version: 2,
 				mode: "inject",
 				model: runtime.model,
 				compactedWindow: pending.window.map((item) => structuredClone(item)),
@@ -764,6 +797,7 @@ async function handleContextForTransportReplay(
 		payload: virtualPayload,
 		branchEntries,
 		compactionEntry: nativeEntry,
+		replayPolicy: runtime.replayPolicy,
 	});
 	if (!rewrite.ok) {
 		clearPlan();
@@ -772,10 +806,11 @@ async function handleContextForTransportReplay(
 	}
 
 	transport.setReplayPlan(sessionId, {
-		version: 1,
+		version: 2,
 		mode: "replace",
 		model: runtime.model,
-		input: rewrite.rewrittenPayload.input.map((item) => structuredClone(item)),
+		compactedWindow: rewrite.segments.compactedWindow.map((item) => structuredClone(item) as ResponsesInputItem),
+		liveTail: rewrite.segments.postCompactionTail.input.map((item) => structuredClone(item)),
 	});
 	return { messages };
 }

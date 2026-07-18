@@ -6,13 +6,13 @@ export const EXTENSION_SETTINGS_FILE = "settings.json";
 export const DEFAULT_ARTIFACT_ROOT = "~/.pi/agent/artifacts/openai-native-compaction";
 export const DEFAULT_COMPACT_REQUEST_TIMEOUT_MS = 120_000;
 export const REDACTED_VALUE = "[REDACTED]";
-export const DEFAULT_SUPPORTED_PROVIDERS = ["openai", "openai-codex"] as const;
+export const DEFAULT_SUPPORTED_PROVIDERS = ["openai", "openai-codex", "xai"] as const;
 export const DEFAULT_SUPPORTED_APIS = ["openai-responses", "openai-codex-responses"] as const;
 export const NATIVE_COMPACTION_STRATEGY = "openai-native-compact-v1";
 export const NATIVE_COMPACTION_SHIM_SUMMARY = "[OpenAI native compaction checkpoint]";
 export const NATIVE_COMPACTION_DISPLAY_MESSAGE_TYPE = "openai-native-compaction-display";
 export const NATIVE_COMPACTION_DISPLAY_TEXT = [
-	"OpenAI native compaction was used for this checkpoint.",
+	"Native Responses compaction was used for this checkpoint.",
 	"",
 	"The compaction result is opaque and may not be human-readable in Pi.",
 	"",

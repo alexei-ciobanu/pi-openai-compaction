@@ -11,6 +11,21 @@ export type NativeCompactionTransportApiFamily =
 	| "openai-responses"
 	| "openai-codex-responses";
 
+/**
+ * Provider replay contracts are documented in docs/provider-compaction-contracts.md.
+ * Keep these names explicit: upstream providers do not share one prompt-refresh
+ * contract even though they expose similarly shaped compact endpoints.
+ */
+export type NativeCompactionReplayPolicy =
+	| "canonical-window"
+	| "xai-compaction-head"
+	| "codex-fresh-context";
+
+export type NativeCompactionTransportModelSupport = {
+	apiFamily: NativeCompactionTransportApiFamily;
+	replayPolicy: NativeCompactionReplayPolicy;
+};
+
 export type NativeCompactionTransportHttpResponse = {
 	status: number;
 	headers?: Record<string, string>;
@@ -19,13 +34,14 @@ export type NativeCompactionTransportHttpResponse = {
 
 export type NativeCompactionTransportReplayPlan =
 	| {
-			version: 1;
+			version: 2;
 			mode: "replace";
 			model: string;
-			input: unknown[];
+			compactedWindow: ResponsesInputItem[];
+			liveTail: ResponsesInputItem[];
 	  }
 	| {
-			version: 1;
+			version: 2;
 			mode: "inject";
 			model: string;
 			compactedWindow: ResponsesInputItem[];
@@ -34,7 +50,7 @@ export type NativeCompactionTransportReplayPlan =
 export type NativeCompactionTransportAdapter = {
 	id: string;
 	provider: string;
-	apiFamily: NativeCompactionTransportApiFamily;
+	resolveModel(model: string): NativeCompactionTransportModelSupport | undefined;
 	executeCompact(args: {
 		model: string;
 		request: NativeCompactionRequestBody;

@@ -286,6 +286,7 @@ test("executeNativeCompaction propagates resolved request headers and codex auth
 			},
 			compactPath: "codex/responses/compact",
 			compactUrl: buildCompactUrl("https://chatgpt.com/backend-api", "openai-codex-responses"),
+			replayPolicy: "codex-fresh-context",
 			currentModel: {
 				...baseModel,
 				provider: "openai-codex",
@@ -323,8 +324,11 @@ test("executeNativeCompaction uses a registered encrypted transport instead of d
 	}) as typeof fetch;
 	const compactTransport = {
 		id: "test-encrypted-transport",
-		provider: "codex-relay-e2ee",
-		apiFamily: "openai-codex-responses" as const,
+		provider: "pi-relay-e2ee",
+		resolveModel: (model: string) =>
+			model === "openai-codex/gpt-5.6-luna"
+				? { apiFamily: "openai-codex-responses" as const, replayPolicy: "codex-fresh-context" as const }
+				: undefined,
 		async executeCompact(args: Record<string, unknown>) {
 			transportArgs = args;
 			return {
@@ -338,22 +342,28 @@ test("executeNativeCompaction uses a registered encrypted transport instead of d
 		sessionId: "session-e2ee",
 		clientRequestId: "request-e2ee",
 		runtime: {
-			provider: "codex-relay-e2ee",
+			provider: "pi-relay-e2ee",
 			api: "openai-codex-responses",
 			apiFamily: "openai-codex-responses",
-			model: "gpt-5.6-luna",
+			model: "openai-codex/gpt-5.6-luna",
 			baseUrl: "http://127.0.0.1:8787",
 			compactPath: "codex/responses/compact",
 			compactUrl: "http://127.0.0.1:8787/codex/responses/compact",
+			replayPolicy: "codex-fresh-context",
 			compactTransport,
-			currentModel: { ...baseModel, provider: "codex-relay-e2ee", api: "codex-relay-e2ee-v1", id: "gpt-5.6-luna" },
+			currentModel: {
+				...baseModel,
+				provider: "pi-relay-e2ee",
+				api: "pi-model-relay-e2ee-v2",
+				id: "openai-codex/gpt-5.6-luna",
+			},
 		},
-		request: { model: "gpt-5.6-luna", instructions: "compact", input: [] },
+		request: { model: "openai-codex/gpt-5.6-luna", instructions: "compact", input: [] },
 	});
 
 	expect(result.ok).toBe(true);
 	expect(transportArgs).toEqual(expect.objectContaining({
-		model: "gpt-5.6-luna",
+		model: "openai-codex/gpt-5.6-luna",
 		sessionId: "session-e2ee",
 		clientRequestId: "request-e2ee",
 	}));
@@ -376,6 +386,7 @@ test("executeNativeCompaction aborts a stalled request at the configured timeout
 			apiKey: "sk-test",
 			compactPath: "responses/compact",
 			compactUrl: "https://api.openai.com/v1/responses/compact",
+			replayPolicy: "canonical-window",
 			currentModel: baseModel,
 		},
 		request: {

@@ -1,27 +1,49 @@
 # @jordyvd/pi-openai-compaction
 
-A distributable Pi extension package that replays **OpenAI native standalone compaction** windows without patching Pi core.
+A distributable Pi extension package that replays **OpenAI-compatible native standalone compaction** windows without patching Pi core.
 
-This package preserves the raw compacted window returned by OpenAI's compact endpoint, stores it in Pi compaction entry details, and rewrites later supported OpenAI Responses requests to:
+This package preserves the raw compacted window returned by a provider's compact endpoint, stores it in Pi compaction entry details, and rewrites later supported Responses requests according to the provider's replay requirements.
 
-- fresh current prompt envelope
-- stored opaque compacted window
+Public OpenAI replay (`canonical-window`):
+
+- complete stored compacted window, unchanged and in provider order
 - live post-compaction tail
+
+OpenAI Codex replay (`codex-fresh-context`):
+
+- stored compacted window with stale returned system/developer items removed
+- fresh current Pi/Codex prompt context
+- live post-compaction tail
+
+xAI replay (`xai-compaction-head`):
+
+- complete singleton compact output as the new conversation head
+- live post-compaction tail
+
+See **[Provider compaction contracts](docs/provider-compaction-contracts.md)** for the exact layouts, primary-source
+justification, captured upstream documentation, and drift-check procedure.
 
 ## Supported scope
 
 This package is intentionally narrow.
 
 - **Minimum Pi version:** `@earendil-works/pi-coding-agent >= 0.79.10`
-- **Providers:** `openai`, `openai-codex`, plus providers that register a native-compaction transport adapter
+- **Providers:** `openai`, `openai-codex`, `xai` (currently Grok 4.5), plus providers that register a native-compaction transport adapter
 - **APIs:** `openai-responses`, `openai-codex-responses`
 - **Failure mode:** fail open back to normal Pi behavior
 - **Persistence model:** store the raw compacted window in `CompactionEntry.details`
 
-The `codex-relay-e2ee` Pi extension registers such an adapter. Its compact request,
+The `pi-model-relay-e2ee` Pi extension registers such an adapter on a per-model basis. Its compact request,
 compact response, and opaque replay plan remain inside the relay's authenticated
 encryption protocol; the relay applies replay only after constructing the real
-Codex Responses payload on the OAuth host.
+provider Responses payload on the authenticated host.
+
+xAI documents its compaction item as the new conversation head. The extension
+therefore moves the initial system prompt into the compact input and omits fresh
+system/developer preambles when replaying an xAI checkpoint. Live testing found
+that other physical orderings are accepted but fresh prompt envelopes are ignored;
+the documented contract, rather than input-index validation, is the reason for
+this policy.
 
 ## How it works
 
@@ -40,9 +62,8 @@ The extension uses two hooks:
    - tolerate omitted kept windows, pending live input, and Pi fallback compactions after an older native compact
 3. `session_compact` / `context`
    - add a visible native-compaction marker to the session
-- keep that marker out of LLM context and replay payloads
-- prepare encrypted replay plans for custom transports whose provider payload is
-  built on another host
+   - keep that marker out of LLM context and replay payloads
+   - prepare encrypted replay plans for custom transports whose provider payload is built on another host
 
 The extension does not schedule continuations or retries. It relies on Pi core's
 `willRetry` coordination so packages such as `pi-codex-goals` and `pi-retry` can
@@ -93,7 +114,7 @@ Default package settings:
   "redactSensitiveData": true,
   "compactRequestTimeoutMs": 120000,
   "artifactRoot": "~/.pi/agent/artifacts/openai-native-compaction",
-  "supportedProviders": ["openai", "openai-codex"],
+  "supportedProviders": ["openai", "openai-codex", "xai"],
   "supportedApis": ["openai-responses", "openai-codex-responses"],
   "notifyOnLoad": false
 }

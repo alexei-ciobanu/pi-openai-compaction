@@ -3,9 +3,10 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
 	getNativeCompactionTransport,
 	type NativeCompactionTransportAdapter,
+	type NativeCompactionReplayPolicy,
 } from "./transport.ts";
 
-export const DEFAULT_SUPPORTED_PROVIDERS = ["openai", "openai-codex"] as const;
+export const DEFAULT_SUPPORTED_PROVIDERS = ["openai", "openai-codex", "xai"] as const;
 export const DEFAULT_SUPPORTED_APIS = ["openai-responses", "openai-codex-responses"] as const;
 const OPENAI_COMPACT_PATH = "responses/compact";
 const CODEX_COMPACT_PATH = "codex/responses/compact";
@@ -48,6 +49,7 @@ export type NativeCompactionRuntime = {
 	headers?: Record<string, string>;
 	compactPath: string;
 	compactUrl: string;
+	replayPolicy: NativeCompactionReplayPolicy;
 	payload?: ResponsesCompatibleRequestPayload;
 	currentModel: RuntimeModel;
 	compactTransport?: NativeCompactionTransportAdapter;
@@ -110,6 +112,17 @@ export function buildCompactPath(api: DefaultSupportedApi): string {
 
 export function isSupportedProvider(provider: string): provider is BuiltInSupportedProvider {
 	return (DEFAULT_SUPPORTED_PROVIDERS as readonly string[]).includes(provider);
+}
+
+export function builtInReplayPolicy(
+	provider: string,
+	apiFamily: DefaultSupportedApi,
+): NativeCompactionReplayPolicy {
+	if (provider === "xai") return "xai-compaction-head";
+	if (provider === "openai-codex" || apiFamily === "openai-codex-responses") {
+		return "codex-fresh-context";
+	}
+	return "canonical-window";
 }
 
 async function resolveRequestAuth(
@@ -210,7 +223,15 @@ export async function resolveNativeCompactionEnvironment(
 	}
 
 	const supportedApis = normalizeConfiguredSet(options.supportedApis, DEFAULT_SUPPORTED_APIS);
-	const apiFamily = compactTransport?.apiFamily ?? resolveResponsesApiFamily(descriptor.api, descriptor.provider);
+	const transportSupport = compactTransport?.resolveModel(descriptor.model);
+	const apiFamily = transportSupport?.apiFamily ?? resolveResponsesApiFamily(descriptor.api, descriptor.provider);
+	if (compactTransport && !transportSupport) {
+		return {
+			ok: false,
+			reason: "unsupported-api",
+			...descriptor,
+		};
+	}
 	if (!apiFamily || (!compactTransport && !supportedApis.has(descriptor.api) && !supportedApis.has(apiFamily))) {
 		return {
 			ok: false,
@@ -272,6 +293,8 @@ export async function resolveNativeCompactionEnvironment(
 			headers,
 			compactPath: buildCompactPath(apiFamily),
 			compactUrl: buildCompactUrl(descriptor.baseUrl, apiFamily),
+			replayPolicy:
+				transportSupport?.replayPolicy ?? builtInReplayPolicy(descriptor.provider, apiFamily),
 			payload: requestPayload,
 			currentModel,
 			compactTransport,

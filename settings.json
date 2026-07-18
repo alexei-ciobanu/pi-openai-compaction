@@ -5,7 +5,7 @@
   "logCompactResponses": false,
   "redactSensitiveData": true,
   "artifactRoot": "~/.pi/agent/artifacts/openai-native-compaction",
-  "supportedProviders": ["openai", "openai-codex"],
+  "supportedProviders": ["openai", "openai-codex", "xai"],
   "supportedApis": ["openai-responses", "openai-codex-responses"],
   "notifyOnLoad": false,
   "compactRequestTimeoutMs": 120000

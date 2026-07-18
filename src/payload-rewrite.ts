@@ -7,6 +7,7 @@ import type {
 	SessionMessageEntry,
 } from "@earendil-works/pi-coding-agent";
 import type { ResponsesCompatibleRequestPayload } from "./runtime";
+import type { NativeCompactionReplayPolicy } from "./transport";
 import { NATIVE_COMPACTION_DISPLAY_MESSAGE_TYPE, type NativeCompactionEntry } from "./types";
 import {
 	compareResponsesInputParity,
@@ -191,7 +192,18 @@ function isStalePromptMessageFromCompactedWindow(item: unknown): boolean {
 
 export function normalizeNativeCompactedWindowForReplay(compactedWindow: readonly unknown[]): unknown[] | undefined {
 	const cloned = cloneOpaqueCompactedWindow(compactedWindow);
-	return cloned?.filter((item) => !isStalePromptMessageFromCompactedWindow(item));
+	return cloned;
+}
+
+export function prepareNativeCompactedWindowForReplay(
+	compactedWindow: readonly unknown[],
+	replayPolicy: NativeCompactionReplayPolicy,
+): unknown[] | undefined {
+	const cloned = normalizeNativeCompactedWindowForReplay(compactedWindow);
+	if (!cloned) return undefined;
+	return replayPolicy === "codex-fresh-context"
+		? cloned.filter((item) => !isStalePromptMessageFromCompactedWindow(item))
+		: cloned;
 }
 
 function cloneResponsesInputSlice(items: readonly unknown[]): ResponsesInputItem[] | undefined {
@@ -513,6 +525,7 @@ function buildNativeReplaySegmentsInternal<TApi extends Api>(args: {
 	payload: ResponsesCompatibleRequestPayload;
 	branchEntries: readonly SessionEntry[];
 	compactionEntry: NativeCompactionEntry;
+	replayPolicy?: NativeCompactionReplayPolicy;
 }): NativeReplayPayloadRewriteResult {
 	const boundaryIndex = findCompactionBoundaryIndex(args.branchEntries, args.compactionEntry.id);
 	if (boundaryIndex === undefined) {
@@ -542,7 +555,11 @@ function buildNativeReplaySegmentsInternal<TApi extends Api>(args: {
 		};
 	}
 
-	const compactedWindow = normalizeNativeCompactedWindowForReplay(args.compactionEntry.details.compactedWindow);
+	const replayPolicy = args.replayPolicy ?? "canonical-window";
+	const compactedWindow = prepareNativeCompactedWindowForReplay(
+		args.compactionEntry.details.compactedWindow,
+		replayPolicy,
+	);
 	if (!compactedWindow) {
 		return {
 			ok: false,
@@ -571,6 +588,16 @@ function buildNativeReplaySegmentsInternal<TApi extends Api>(args: {
 			};
 		}
 
+		const replayInput =
+			replayPolicy === "codex-fresh-context"
+				? [
+						...compactedWindow,
+						...freshPreamble.leadingInput,
+						...lenientReplay.conversationInput,
+						...freshPreamble.trailingInput,
+					]
+				: [...compactedWindow, ...lenientReplay.conversationInput];
+		const { instructions: _instructions, ...payloadWithoutInstructions } = args.payload;
 		return {
 			ok: true,
 			segments: {
@@ -584,12 +611,14 @@ function buildNativeReplaySegmentsInternal<TApi extends Api>(args: {
 				compactedWindow,
 				postCompactionTail: createReplaySlice(args.branchEntries.slice(boundaryIndex + 1), [], lenientReplay.conversationInput),
 				originalPiReplayInput,
-				replayInput: lenientReplay.input,
+				replayInput,
 			},
 			rewrittenPayload: {
-				...args.payload,
-				...(freshPreamble.instructions !== undefined ? { instructions: freshPreamble.instructions } : {}),
-				input: lenientReplay.input,
+				...(replayPolicy === "codex-fresh-context" ? args.payload : payloadWithoutInstructions),
+				...(replayPolicy === "codex-fresh-context" && freshPreamble.instructions !== undefined
+					? { instructions: freshPreamble.instructions }
+					: {}),
+				input: replayInput,
 			},
 		};
 	}
@@ -611,6 +640,16 @@ function buildNativeReplaySegmentsInternal<TApi extends Api>(args: {
 		const compactionSummaryInput = serializeMessagesToResponsesInput(args.model, [compactionSummaryMessage]);
 		const lenientReplay = buildLenientNativeReplayPayload({ payload: args.payload, freshPreamble, compactedWindow, compactionSummaryInput });
 		if (lenientReplay) {
+			const replayInput =
+				replayPolicy === "codex-fresh-context"
+					? [
+							...compactedWindow,
+							...freshPreamble.leadingInput,
+							...lenientReplay.conversationInput,
+							...freshPreamble.trailingInput,
+						]
+					: [...compactedWindow, ...lenientReplay.conversationInput];
+			const { instructions: _instructions, ...payloadWithoutInstructions } = args.payload;
 			return {
 				ok: true,
 				segments: {
@@ -624,12 +663,14 @@ function buildNativeReplaySegmentsInternal<TApi extends Api>(args: {
 					compactedWindow,
 					postCompactionTail: createReplaySlice(postCompactionEntries, [], lenientReplay.conversationInput),
 					originalPiReplayInput: cloneResponsesInputSlice(args.payload.input) ?? [],
-					replayInput: lenientReplay.input,
+					replayInput,
 				},
 				rewrittenPayload: {
-					...args.payload,
-					...(freshPreamble.instructions !== undefined ? { instructions: freshPreamble.instructions } : {}),
-					input: lenientReplay.input,
+					...(replayPolicy === "codex-fresh-context" ? args.payload : payloadWithoutInstructions),
+					...(replayPolicy === "codex-fresh-context" && freshPreamble.instructions !== undefined
+						? { instructions: freshPreamble.instructions }
+						: {}),
+					input: replayInput,
 				},
 			};
 		}
@@ -653,10 +694,8 @@ function buildNativeReplaySegmentsInternal<TApi extends Api>(args: {
 	}
 
 	const freshPreambleCount = freshPreamble.leadingInput.length;
-	const trailingPreambleCount = freshPreamble.trailingInput.length;
 	const compactionSummaryCount = serializeMessagesToResponsesInput(args.model, [compactionSummaryMessage]).length;
 	const preCompactionKeptCount = replayMatch.preCompactionKept.input.length;
-	const tailEndIndex = args.payload.input.length - trailingPreambleCount;
 	const actualCompactionSummary = cloneResponsesInputSlice(
 		args.payload.input.slice(freshPreambleCount, freshPreambleCount + compactionSummaryCount),
 	);
@@ -689,6 +728,16 @@ function buildNativeReplaySegmentsInternal<TApi extends Api>(args: {
 		contextPostCompactionTail,
 	);
 
+	const replayInput =
+		replayPolicy === "codex-fresh-context"
+			? [
+					...compactedWindow,
+					...freshPreamble.leadingInput,
+					...contextPostCompactionTail,
+					...freshPreamble.trailingInput,
+				]
+			: [...compactedWindow, ...contextPostCompactionTail];
+	const { instructions: _instructions, ...payloadWithoutInstructions } = args.payload;
 	return {
 		ok: true,
 		segments: {
@@ -702,22 +751,14 @@ function buildNativeReplaySegmentsInternal<TApi extends Api>(args: {
 			compactedWindow,
 			postCompactionTail,
 			originalPiReplayInput: replayMatch.originalPiReplayInput,
-			replayInput: [
-				...freshPreamble.leadingInput,
-				...compactedWindow,
-				...contextPostCompactionTail,
-				...freshPreamble.trailingInput,
-			],
+			replayInput,
 		},
 		rewrittenPayload: {
-			...args.payload,
-			...(freshPreamble.instructions !== undefined ? { instructions: freshPreamble.instructions } : {}),
-			input: [
-				...freshPreamble.leadingInput,
-				...compactedWindow,
-				...contextPostCompactionTail,
-				...freshPreamble.trailingInput,
-			],
+			...(replayPolicy === "codex-fresh-context" ? args.payload : payloadWithoutInstructions),
+			...(replayPolicy === "codex-fresh-context" && freshPreamble.instructions !== undefined
+				? { instructions: freshPreamble.instructions }
+				: {}),
+			input: replayInput,
 		},
 	};
 }
@@ -727,6 +768,7 @@ export function buildNativeReplaySegments<TApi extends Api>(args: {
 	payload: ResponsesCompatibleRequestPayload;
 	branchEntries: readonly SessionEntry[];
 	compactionEntry: NativeCompactionEntry;
+	replayPolicy?: NativeCompactionReplayPolicy;
 }): NativeReplayPayloadRewriteResult {
 	return buildNativeReplaySegmentsInternal(args);
 }
@@ -736,6 +778,7 @@ export function rewriteResponsesPayloadWithNativeReplay<TApi extends Api>(args: 
 	payload: ResponsesCompatibleRequestPayload;
 	branchEntries: readonly SessionEntry[];
 	compactionEntry: NativeCompactionEntry;
+	replayPolicy?: NativeCompactionReplayPolicy;
 }): NativeReplayPayloadRewriteResult {
 	return buildNativeReplaySegmentsInternal(args);
 }

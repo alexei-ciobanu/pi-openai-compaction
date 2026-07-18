@@ -5,5 +5,7 @@ export {
 	registerNativeCompactionTransport,
 	type NativeCompactionTransportAdapter,
 	type NativeCompactionTransportHttpResponse,
+	type NativeCompactionTransportModelSupport,
 	type NativeCompactionTransportReplayPlan,
+	type NativeCompactionReplayPolicy,
 } from "./src/transport.ts";

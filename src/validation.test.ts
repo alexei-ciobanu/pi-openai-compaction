@@ -72,10 +72,10 @@ type HookHarnessOptions = {
 };
 
 const defaultModel: TestModel = {
-	provider: "openai",
-	api: "openai-responses",
+	provider: "openai-codex",
+	api: "openai-codex-responses",
 	id: "gpt-5-mini",
-	baseUrl: "https://api.openai.com/v1",
+	baseUrl: "https://chatgpt.com/backend-api",
 	input: ["text"],
 	reasoning: true,
 };
@@ -876,7 +876,7 @@ test("session_before_compact converts a latest non-native compaction using filte
 	expect(JSON.stringify(compactRequest.input)).not.toContain("repeated hidden goal prompt");
 });
 
-test("first post-compaction turn rewrites to fresh preamble + opaque compacted window + live tail without duplication", async () => {
+test("first Codex post-compaction turn places fresh context after the compacted window", async () => {
 	const { beforeProviderRequest } = await loadHookHarness();
 	const model = { ...defaultModel };
 	const keptUser = createUserEntry("kept_user", "Old user context that Pi should stop duplicating.");
@@ -921,7 +921,7 @@ test("first post-compaction turn rewrites to fresh preamble + opaque compacted w
 		createContext({ branchEntries, model, systemPrompt: payload.instructions }),
 	)) as { input: unknown[]; instructions: string };
 	const expectedTail = await serializeResponsesInput(model, [toReplayMessage(currentUser)]);
-	const expectedInput = [payload.input[0], ...compactedWindow, ...expectedTail];
+	const expectedInput = [...compactedWindow, payload.input[0], ...expectedTail];
 
 	expect(rewritten.instructions).toBe("Current instructions v2");
 	expect(rewritten.input).toEqual(expectedInput);
@@ -968,8 +968,8 @@ test("first post-compaction provider request rewrites pending live user input no
 
 	expect(rewritten.instructions).toBe("Current instructions with pending live input");
 	expect(rewritten.input).toEqual([
-		payload.input[0],
 		...compactedWindow,
+		payload.input[0],
 		...(await serializeResponsesInput(model, [toReplayMessage(pendingUser)])),
 	]);
 	expect(JSON.stringify(rewritten.input)).toContain("This live user message is in the provider payload");
@@ -1024,13 +1024,57 @@ test("post-compaction provider replay normalizes stale developer and system mess
 	)) as { input: unknown[]; instructions: string };
 
 	expect(rewritten.input).toEqual([
-		payload.input[0],
 		keptAssistant,
+		payload.input[0],
 		...(await serializeResponsesInput(model, [toReplayMessage(currentUser)])),
 	]);
 	expect(JSON.stringify(rewritten.input)).toContain("Normalized assistant replay survives.");
 	expect(JSON.stringify(rewritten.input)).not.toContain("Stale developer replay output must be dropped.");
 	expect(JSON.stringify(rewritten.input)).not.toContain("Stale system replay output must be dropped.");
+});
+
+test("public OpenAI replay preserves the canonical compacted window unchanged and drops fresh prompt envelopes", async () => {
+	const { beforeProviderRequest } = await loadHookHarness();
+	const model: TestModel = {
+		...defaultModel,
+		provider: "openai",
+		api: "openai-responses",
+		id: "gpt-5.6",
+		baseUrl: "https://api.openai.com/v1",
+	};
+	const keptUser = createUserEntry("openai_canonical_kept", "History replaced by OpenAI canonical output.");
+	const compactedWindow = [
+		{ type: "message", role: "user", content: "Retained canonical user item." },
+		{ type: "compaction", id: "cmp_openai", encrypted_content: "opaque-openai" },
+	];
+	const compactionEntry = createCompactionEntry({
+		id: "openai_canonical_compaction",
+		firstKeptEntryId: keptUser.id,
+		model,
+		compactedWindow,
+	});
+	const liveUser = createUserEntry("openai_canonical_live", "Continue from the canonical window.");
+	const branchEntries = [keptUser, compactionEntry, liveUser];
+	const payload = await buildPiReplayPayload({
+		model,
+		branchEntries,
+		compactionEntry,
+		instructions: "Fresh top-level instructions are not part of canonical replay",
+		freshPreamble: "Fresh leading developer envelope",
+		trailingPreamble: ["Fresh trailing developer envelope"],
+	});
+
+	const rewritten = (await beforeProviderRequest(
+		{ payload },
+		createContext({ branchEntries, model, systemPrompt: payload.instructions }),
+	)) as { instructions?: string; input: unknown[] };
+
+	expect(rewritten.instructions).toBeUndefined();
+	expect(rewritten.input).toEqual([
+		...compactedWindow,
+		...(await serializeResponsesInput(model, [toReplayMessage(liveUser)])),
+	]);
+	expect(rewritten.input.slice(0, compactedWindow.length)).toEqual(compactedWindow);
 });
 
 test("native replay accepts payloads that omit the pre-compaction kept window", async () => {
@@ -1064,7 +1108,7 @@ test("native replay accepts payloads that omit the pre-compaction kept window", 
 	)) as { input: unknown[]; instructions: string };
 
 	expect(rewritten.instructions).toBe("Instructions for omitted kept replay");
-	expect(rewritten.input).toEqual([payload.input[0], ...compactedWindow, ...currentTailInput]);
+	expect(rewritten.input).toEqual([...compactedWindow, payload.input[0], ...currentTailInput]);
 	expect(JSON.stringify(rewritten.input)).not.toContain("Old kept context that Pi omitted from replay.");
 });
 
@@ -1107,7 +1151,7 @@ test("native replay preserves an older native blob across a newer Pi fallback co
 	)) as { input: unknown[]; instructions: string };
 
 	expect(rewritten.instructions).toBe("Instructions after Pi fallback");
-	expect((rewritten.input[1] as { encrypted_content?: string }).encrypted_content).toBe("opaque-native-before-fallback");
+	expect((rewritten.input[0] as { encrypted_content?: string }).encrypted_content).toBe("opaque-native-before-fallback");
 	expect(JSON.stringify(rewritten.input)).toContain("Pi fallback summary");
 	expect(JSON.stringify(rewritten.input)).toContain("Current context after Pi fallback.");
 	expect(JSON.stringify(rewritten.input)).not.toContain("Original context before native compaction.");
@@ -1229,7 +1273,7 @@ test("trailing provider-authored developer prompts survive native replay in plac
 	const trailingPrompt = payload.input[payload.input.length - 1];
 
 	expect(rewritten.instructions).toBe("Current instructions with trailing provider hint");
-	expect(rewritten.input).toEqual([payload.input[0], ...compactedWindow, ...expectedTail, trailingPrompt]);
+	expect(rewritten.input).toEqual([...compactedWindow, payload.input[0], ...expectedTail, trailingPrompt]);
 	expect(rewritten.input[rewritten.input.length - 1]).toEqual(trailingPrompt);
 });
 
@@ -1304,8 +1348,8 @@ test("multi-turn follow-up survives restart/resume while preserving tool/result 
 	expect(resumedRewrite).toEqual(firstRewrite);
 	expect(firstRewrite.instructions).toBe("Current instructions after restart");
 	expect(parity).toEqual([
-		"input:developer",
 		"message:assistant:commentary",
+		"input:developer",
 		"input:user[1]",
 		"message:assistant:commentary",
 		"function_call:review_branch",
@@ -1379,8 +1423,8 @@ test("a second compaction replays only the latest compacted window and keeps fre
 
 	expect(rewritten.instructions).toBe("Newest instructions win");
 	expect(rewritten.input).toEqual([
-		payload.input[0],
 		...secondCompactionWindow,
+		payload.input[0],
 		...(await serializeResponsesInput(model, [toReplayMessage(currentUser)])),
 	]);
 	expect(JSON.stringify(rewritten.input)).toContain("Second compaction window");
@@ -1496,15 +1540,18 @@ test("custom compact transport receives native replay prepared from Pi context",
 	const plans: Array<NativeCompactionTransportReplayPlan | undefined> = [];
 	const relayModel: TestModel = {
 		...defaultModel,
-		provider: "codex-relay-e2ee",
-		api: "codex-relay-e2ee-v1",
-		id: "gpt-5.6-luna",
+		provider: "pi-relay-e2ee",
+		api: "pi-model-relay-e2ee-v2",
+		id: "openai-codex/gpt-5.6-luna",
 		baseUrl: "http://127.0.0.1:8787",
 	};
 	const adapter = {
 		id: "validation-e2ee-transport",
 		provider: relayModel.provider,
-		apiFamily: "openai-codex-responses" as const,
+		resolveModel: (model: string) =>
+			model === relayModel.id
+				? { apiFamily: "openai-codex-responses" as const, replayPolicy: "codex-fresh-context" as const }
+				: undefined,
 		executeCompact: async () => ({ status: 200, bodyText: "{}" }),
 		setReplayPlan: (_sessionId: string, plan: NativeCompactionTransportReplayPlan | undefined) => plans.push(plan),
 	};
@@ -1523,21 +1570,154 @@ test("custom compact transport receives native replay prepared from Pi context",
 		compaction.details.api = "openai-codex-responses";
 		const live = createUserEntry("relay_live", "New live request");
 		const branchEntries = [kept, compaction, live];
-		await context!(
+		await context?.(
 			{ messages: [createCompactionSummaryMessage(compaction), toReplayMessage(kept), toReplayMessage(live)] },
 			createContext({ branchEntries, model: relayModel }),
 		);
 
 		expect(plans.at(-1)).toEqual({
-			version: 1,
+			version: 2,
 			mode: "replace",
 			model: relayModel.id,
-			input: [
-				{ type: "compaction", encrypted_content: "relay-opaque" },
+			compactedWindow: [{ type: "compaction", encrypted_content: "relay-opaque" }],
+			liveTail: [
 				{ role: "user", content: [{ type: "input_text", text: "New live request" }] },
 			],
 		});
 	} finally {
 		unregister();
 	}
+});
+
+test("custom xAI transport receives a compaction-head native replay plan", async () => {
+	const plans: Array<NativeCompactionTransportReplayPlan | undefined> = [];
+	const relayModel: TestModel = {
+		...defaultModel,
+		provider: "pi-relay-e2ee",
+		api: "pi-model-relay-e2ee-v2",
+		id: "xai/grok-4.5",
+		baseUrl: "http://127.0.0.1:8787",
+	};
+	const adapter = {
+		id: "validation-e2ee-xai-transport",
+		provider: relayModel.provider,
+		resolveModel: (model: string) =>
+			model === relayModel.id
+				? { apiFamily: "openai-responses" as const, replayPolicy: "xai-compaction-head" as const }
+				: undefined,
+		executeCompact: async () => ({ status: 200, bodyText: "{}" }),
+		setReplayPlan: (_sessionId: string, plan: NativeCompactionTransportReplayPlan | undefined) => plans.push(plan),
+	};
+	const unregister = registerNativeCompactionTransport(adapter);
+	try {
+		const { context } = await loadHookHarness();
+		expect(context).toBeDefined();
+		const kept = createUserEntry("relay_xai_kept", "Old xAI context");
+		const compaction = createCompactionEntry({
+			id: "relay_xai_compaction",
+			firstKeptEntryId: kept.id,
+			model: relayModel,
+			compactedWindow: [{ type: "compaction", encrypted_content: "relay-xai-opaque" }],
+		});
+		if (!compaction.details) throw new Error("Expected native compaction details");
+		compaction.details.api = "openai-responses";
+		const live = createUserEntry("relay_xai_live", "New live xAI request");
+		const branchEntries = [kept, compaction, live];
+		await context?.(
+			{ messages: [createCompactionSummaryMessage(compaction), toReplayMessage(kept), toReplayMessage(live)] },
+			createContext({
+				branchEntries,
+				model: relayModel,
+				systemPrompt: "This fresh prompt must not precede the compaction item",
+			}),
+		);
+
+		expect(plans.at(-1)).toEqual({
+			version: 2,
+			mode: "replace",
+			model: relayModel.id,
+			compactedWindow: [{ type: "compaction", encrypted_content: "relay-xai-opaque" }],
+			liveTail: [
+				{ role: "user", content: [{ type: "input_text", text: "New live xAI request" }] },
+			],
+		});
+	} finally {
+		unregister();
+	}
+});
+
+test("xAI compaction keeps the opaque item first during compact and replay", async () => {
+	const xaiModel: TestModel = {
+		...defaultModel,
+		provider: "xai",
+		api: "openai-responses",
+		id: "grok-4.5",
+		baseUrl: "https://api.x.ai/v1",
+	};
+	const compactedWindow = [{ type: "compaction", id: "cmp_xai", encrypted_content: "opaque-xai" }];
+	const { sessionBeforeCompact, beforeProviderRequest, compactCalls } = await loadHookHarness({
+		compactResult: {
+			ok: true,
+			status: 200,
+			compactedWindow,
+			compactResponseId: "cmp_xai",
+			response: { id: "cmp_xai", output: compactedWindow },
+		},
+	});
+	const originalUser = createUserEntry("xai_original", "Remember this xAI context.");
+	const compactResult = (await sessionBeforeCompact(
+		{
+			signal: new AbortController().signal,
+			customInstructions: undefined,
+			reason: "manual",
+			willRetry: false,
+			preparation: {
+				tokensBefore: 512,
+				firstKeptEntryId: originalUser.id,
+				previousSummary: undefined,
+				messagesToSummarize: [toReplayMessage(originalUser)],
+				turnPrefixMessages: [],
+			},
+		},
+		createContext({
+			model: xaiModel,
+			systemPrompt: "Current xAI system prompt",
+			sessionContextMessages: [toReplayMessage(originalUser)],
+		}),
+	)) as { compaction: Record<string, unknown> };
+
+	const compactRequest = compactCalls[0]?.request as { instructions?: string; input: unknown[] };
+	expect(compactRequest.instructions).toBeUndefined();
+	expect(compactRequest.input[0]).toEqual({ role: "system", content: "Current xAI system prompt" });
+
+	const compactionEntry: TestSessionEntry = {
+		type: "compaction",
+		id: "xai_compaction_entry",
+		timestamp: nextTimestamp(),
+		summary: compactResult.compaction.summary as string,
+		firstKeptEntryId: compactResult.compaction.firstKeptEntryId as string,
+		tokensBefore: compactResult.compaction.tokensBefore as number,
+		details: compactResult.compaction.details as ReturnType<typeof createNativeCompactionDetails>,
+	};
+	const liveUser = createUserEntry("xai_live", "Continue after xAI compaction.");
+	const branchEntries = [originalUser, compactionEntry, liveUser];
+	const payload = await buildPiReplayPayload({
+		model: xaiModel,
+		branchEntries,
+		compactionEntry,
+		instructions: "Fresh instructions must not precede the xAI item",
+		freshPreamble: "Fresh developer preamble must not precede the xAI item",
+		trailingPreamble: ["Trailing developer preamble must also be removed"],
+	});
+	const rewritten = (await beforeProviderRequest(
+		{ payload },
+		createContext({ branchEntries, model: xaiModel, systemPrompt: payload.instructions }),
+	)) as { instructions?: string; input: unknown[] };
+
+	expect(rewritten.instructions).toBeUndefined();
+	expect(rewritten.input).toEqual([
+		...compactedWindow,
+		...(await serializeResponsesInput(xaiModel, [toReplayMessage(liveUser)])),
+	]);
+	expect((rewritten.input[0] as { type?: string }).type).toBe("compaction");
 });

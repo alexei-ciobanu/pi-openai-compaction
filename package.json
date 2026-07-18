@@ -1,8 +1,8 @@
 {
   "name": "@jordyvd/pi-openai-compaction",
-  "version": "0.5.0",
+	"version": "0.7.0",
   "type": "module",
-  "description": "OpenAI native standalone compaction replay for Pi.",
+  "description": "OpenAI-compatible native standalone compaction replay for Pi.",
   "author": "Jordy Van Domselaar",
   "license": "MIT",
   "publishConfig": {
@@ -12,6 +12,8 @@
     "pi-package",
     "pi-extension",
     "openai",
+    "xai",
+    "grok",
     "compaction",
     "codex",
     "responses"
@@ -36,14 +38,18 @@
     "src/settings.ts",
     "src/supported-environment.ts",
     "src/transport.ts",
-    "src/types.ts",
-    "README.md",
+		"src/types.ts",
+		"docs",
+		"scripts/upstream-docs.mjs",
+		"README.md",
     "LICENSE"
   ],
   "scripts": {
-    "test": "bun test",
-    "test:coverage": "bun test --coverage --coverage-reporter=text --coverage-reporter=lcov && node ./scripts/check-lcov.mjs ./coverage/lcov.info",
-    "test:pi": "bun test ./test/pi-smoke.test.ts"
+		"test": "bun test",
+		"test:coverage": "bun test --coverage --coverage-reporter=text --coverage-reporter=lcov && node ./scripts/check-lcov.mjs ./coverage/lcov.info",
+		"test:pi": "bun test ./test/pi-smoke.test.ts",
+		"upstream:check": "node ./scripts/upstream-docs.mjs check",
+		"upstream:update": "node ./scripts/upstream-docs.mjs update"
   },
   "peerDependencies": {
     "@mariozechner/pi-ai": "*",

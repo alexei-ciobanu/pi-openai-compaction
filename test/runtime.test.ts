@@ -40,7 +40,29 @@ describe("resolveNativeCompactionEnvironment", () => {
 				},
 				compactPath: "responses/compact",
 				compactUrl: "https://example.com/v1/responses/compact",
+				replayPolicy: "canonical-window",
 			}),
+		});
+	});
+
+	test("uses Codex fresh-context replay for the Codex API family", async () => {
+		const resolution = await resolveNativeCompactionEnvironment({
+			model: {
+				provider: "openai-codex",
+				api: "openai-codex-responses",
+				id: "gpt-5.6-luna",
+				baseUrl: "https://chatgpt.com/backend-api",
+			},
+			modelRegistry: {
+				async getApiKeyAndHeaders() {
+					return { ok: true, apiKey: "codex-oauth-token" };
+				},
+			},
+		} as any);
+
+		expect(resolution).toEqual({
+			ok: true,
+			runtime: expect.objectContaining({ replayPolicy: "codex-fresh-context" }),
 		});
 	});
 
@@ -125,17 +147,20 @@ describe("resolveNativeCompactionEnvironment", () => {
 	test("accepts a custom E2EE provider through an explicitly registered compact transport", async () => {
 		const adapter = {
 			id: "test-e2ee-transport",
-			provider: "codex-relay-e2ee",
-			apiFamily: "openai-codex-responses" as const,
+			provider: "pi-relay-e2ee",
+			resolveModel: (model: string) =>
+				model === "openai-codex/gpt-5.6-luna"
+					? { apiFamily: "openai-codex-responses" as const, replayPolicy: "codex-fresh-context" as const }
+					: undefined,
 			executeCompact: async () => ({ status: 200, bodyText: "{}" }),
 		};
 		const unregister = registerNativeCompactionTransport(adapter);
 		try {
 			const resolution = await resolveNativeCompactionEnvironment({
 				model: {
-					provider: "codex-relay-e2ee",
-					api: "codex-relay-e2ee-v1",
-					id: "gpt-5.6-luna",
+					provider: "pi-relay-e2ee",
+					api: "pi-model-relay-e2ee-v2",
+					id: "openai-codex/gpt-5.6-luna",
 					baseUrl: "http://127.0.0.1:8787",
 				},
 				modelRegistry: {
@@ -148,15 +173,43 @@ describe("resolveNativeCompactionEnvironment", () => {
 			expect(resolution).toEqual({
 				ok: true,
 				runtime: expect.objectContaining({
-					provider: "codex-relay-e2ee",
+					provider: "pi-relay-e2ee",
 					api: "openai-codex-responses",
-					model: "gpt-5.6-luna",
+					model: "openai-codex/gpt-5.6-luna",
 					baseUrl: "http://127.0.0.1:8787",
+				replayPolicy: "codex-fresh-context",
 					compactTransport: adapter,
 				}),
 			});
 		} finally {
 			unregister();
 		}
+	});
+
+	test("enables xAI Grok 4.5 with compaction-head replay", async () => {
+		const resolution = await resolveNativeCompactionEnvironment({
+			model: {
+				provider: "xai",
+				api: "openai-responses",
+				id: "grok-4.5",
+				baseUrl: "https://api.x.ai/v1",
+			},
+			modelRegistry: {
+				async getApiKeyAndHeaders() {
+					return { ok: true, apiKey: "xai-oauth-token" };
+				},
+			},
+		} as any);
+
+		expect(resolution).toEqual({
+			ok: true,
+			runtime: expect.objectContaining({
+				provider: "xai",
+				api: "openai-responses",
+				model: "grok-4.5",
+				compactUrl: "https://api.x.ai/v1/responses/compact",
+				replayPolicy: "xai-compaction-head",
+			}),
+		});
 	});
 });

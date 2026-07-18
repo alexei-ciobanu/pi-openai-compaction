@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "retrievedAt": "2026-07-18T08:34:50Z",
+  "sources": [
+    {
+      "id": "xai-context-compaction",
+      "url": "https://docs.x.ai/developers/advanced-api-usage/context-compaction.md",
+      "finalUrl": "https://docs.x.ai/developers/advanced-api-usage/context-compaction.md",
+      "path": "docs/upstream/xai-context-compaction.md",
+      "sha256": "11efe780c7febcbc66ec98920ec8bf4331ef0913d1424aff1de61c6ebd865866"
+    },
+    {
+      "id": "openai-compaction",
+      "url": "https://developers.openai.com/api/docs/guides/compaction.md",
+      "finalUrl": "https://developers.openai.com/api/docs/guides/compaction.md",
+      "path": "docs/upstream/openai-compaction.md",
+      "sha256": "e82188988333b4b87f02c5b86857d739722de10d9b2f288f3e94230fe2881d0f"
+    }
+  ]
+}
