@@ -3,6 +3,12 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { executeNativeCompaction } from "./compact-client.ts?unit-client";
+import {
+	applyCodexRemoteCompactionV2Headers,
+	buildCodexRemoteCompactionV2History,
+	buildCodexRemoteCompactionV2Request,
+	parseCodexRemoteCompactionV2Sse,
+} from "./codex-remote-compaction-v2.ts";
 import { writeDebugArtifact } from "./debug";
 import {
 	applyNativeCompactionRequestTemplate,
@@ -59,22 +65,120 @@ afterEach(() => {
 	mock.restore();
 });
 
-test("buildCompactUrl uses codex compact path for openai-codex responses", () => {
+test("buildCompactUrl uses the normal Responses path for Codex compaction v2", () => {
 	expect(buildCompactUrl("https://api.openai.com/v1", "openai-responses")).toBe(
 		"https://api.openai.com/v1/responses/compact",
 	);
 	expect(buildCompactUrl("https://chatgpt.com/backend-api", "openai-codex-responses")).toBe(
-		"https://chatgpt.com/backend-api/codex/responses/compact",
+		"https://chatgpt.com/backend-api/codex/responses",
 	);
 	expect(buildCompactUrl("https://chatgpt.com/backend-api/codex", "openai-codex-responses")).toBe(
-		"https://chatgpt.com/backend-api/codex/responses/compact",
+		"https://chatgpt.com/backend-api/codex/responses",
 	);
 	expect(buildCompactUrl("https://chatgpt.com/backend-api/codex/responses", "openai-codex-responses")).toBe(
-		"https://chatgpt.com/backend-api/codex/responses/compact",
+		"https://chatgpt.com/backend-api/codex/responses",
 	);
 });
 
-test("request template keeps only Codex v1 compact body fields", () => {
+test("Codex compaction v2 request, headers, SSE, and replacement history follow the streaming contract", () => {
+	const request = {
+		model: "gpt-5.6-sol",
+		instructions: "compact synthetic context",
+		input: [{ role: "user" as const, content: "remember SYNTHETIC-ALPHA" }],
+		tools: [{ type: "function", name: "lookup" }],
+	};
+	const body = buildCodexRemoteCompactionV2Request(request, "session-v2");
+	expect(body.input.at(-1)).toEqual({ type: "compaction_trigger" });
+	expect(body).toEqual(expect.objectContaining({
+		stream: true,
+		store: false,
+		tool_choice: "auto",
+		prompt_cache_key: "session-v2",
+		include: ["reasoning.encrypted_content"],
+	}));
+
+	const headers = new Headers({ "x-codex-beta-features": "existing_feature" });
+	applyCodexRemoteCompactionV2Headers(headers, {
+		sessionId: "session-v2",
+		installationId: "11111111-1111-4111-8111-111111111111",
+	});
+	expect(headers.get("accept")).toBe("text/event-stream");
+	expect(headers.get("x-codex-beta-features")).toBe("existing_feature,remote_compaction_v2");
+	expect(headers.get("x-codex-window-id")).toBe("session-v2:0");
+
+	const compactionItem = { type: "compaction", encrypted_content: "opaque" };
+	const parsed = parseCodexRemoteCompactionV2Sse([
+		`data: ${JSON.stringify({ type: "response.output_item.done", item: compactionItem })}`,
+		`data: ${JSON.stringify({ type: "response.completed", response: { id: "resp_v2", usage: {} } })}`,
+		"data: [DONE]",
+		"",
+	].join("\r\n\r\n"));
+	expect(buildCodexRemoteCompactionV2History(request.input, parsed.compactionItem)).toEqual([
+		{ type: "message", role: "user", content: "remember SYNTHETIC-ALPHA" },
+		compactionItem,
+	]);
+});
+
+test("Codex compaction v2 uses the 64k UTF-8 budget, preserves image-only users, and requires opaque content", () => {
+	const oversizedUnicodeText = `START-${"🙂".repeat(70_000)}-END`;
+	const imageOnlyUser = {
+		role: "user" as const,
+		content: [
+			{ type: "input_image" as const, detail: "auto" as const, image_url: "data:image/png;base64,c3ludGhldGlj" },
+		],
+	};
+	const compactionItem = { type: "compaction", encrypted_content: "opaque" };
+	const history = buildCodexRemoteCompactionV2History(
+		[
+			{ role: "user", content: [{ type: "input_text", text: oversizedUnicodeText }] },
+			imageOnlyUser,
+		],
+		compactionItem,
+	);
+
+	expect(history).toHaveLength(3);
+	const retainedText = (history[0]?.content as Array<{ text?: string }>)[0]?.text ?? "";
+	expect(retainedText.startsWith("START-")).toBe(true);
+	expect(retainedText.endsWith("-END")).toBe(true);
+	expect(retainedText).toContain("tokens truncated");
+	expect(history[1]).toEqual({ type: "message", ...imageOnlyUser });
+	expect(history[2]).toEqual(compactionItem);
+	expect(() => buildCodexRemoteCompactionV2History([], { type: "compaction" })).toThrow(
+		"did not return a compaction item",
+	);
+	expect(() =>
+		buildCodexRemoteCompactionV2History([], { type: "compaction", encrypted_content: "" }),
+	).toThrow("did not return a compaction item");
+});
+
+test("Codex compaction v2 excludes contextual users before budgeting but retains visible hook prompts", () => {
+	const hookPrompt = '<hook_prompt hook_run_id="hook-1">Review this.</hook_prompt>';
+	const history = buildCodexRemoteCompactionV2History(
+		[
+			{ role: "user", content: "retain the real oldest request" },
+			{ role: "user", content: `<environment_context>${"x".repeat(300_000)}</environment_context>` },
+			{ role: "user", content: "# AGENTS.md instructions for /tmp\n\n<INSTRUCTIONS>stale</INSTRUCTIONS>" },
+			{ role: "user", content: "<user_shell_command>stale shell context</user_shell_command>" },
+			{
+				role: "user",
+				content: [
+					{ type: "input_text", text: "real text mixed with context" },
+					{ type: "input_text", text: "<turn_aborted>stale</turn_aborted>" },
+				],
+			},
+			{ role: "user", content: [{ type: "input_text", text: hookPrompt }] },
+		],
+		{ type: "compaction", encrypted_content: "opaque-context-filter" },
+	);
+
+	expect(history).toEqual([
+		{ type: "message", role: "user", content: "retain the real oldest request" },
+		{ type: "message", role: "user", content: [{ type: "input_text", text: hookPrompt }] },
+		{ type: "compaction", encrypted_content: "opaque-context-filter" },
+	]);
+});
+
+test("request template keeps only reusable Codex compaction fields", () => {
 	const payload = {
 		model: baseModel.id,
 		instructions: "stale instructions must not be cached",
@@ -256,7 +360,7 @@ test("websocket responses api resolves to codex native compaction identity", asy
 	if (!result.ok) return;
 	expect(result.runtime.api).toBe("openai-codex-responses");
 	expect(result.runtime.apiFamily).toBe("openai-codex-responses");
-	expect(result.runtime.compactUrl).toBe("https://chatgpt.com/backend-api/codex/responses/compact");
+	expect(result.runtime.compactUrl).toBe("https://chatgpt.com/backend-api/codex/responses");
 });
 
 test("executeNativeCompaction propagates resolved request headers and codex auth headers", async () => {
@@ -264,9 +368,21 @@ test("executeNativeCompaction propagates resolved request headers and codex auth
 	let fetchArgs: { url?: string; init?: RequestInit } = {};
 	globalThis.fetch = mock(async (url: string | URL | Request, init?: RequestInit) => {
 		fetchArgs = { url: String(url), init };
-		return new Response(JSON.stringify({ output: [{ type: "compaction", encrypted_content: "opaque" }] }), {
+		const body = [
+			`data: ${JSON.stringify({
+				type: "response.output_item.done",
+				item: { type: "compaction", encrypted_content: "opaque" },
+			})}`,
+			`data: ${JSON.stringify({
+				type: "response.completed",
+				response: { id: "resp_codex_v2", created_at: 123, usage: { input_tokens: 10 } },
+			})}`,
+			"data: [DONE]",
+			"",
+		].join("\n\n");
+		return new Response(body, {
 			status: 200,
-			headers: { "content-type": "application/json" },
+			headers: { "content-type": "text/event-stream" },
 		});
 	}) as typeof fetch;
 
@@ -284,7 +400,7 @@ test("executeNativeCompaction propagates resolved request headers and codex auth
 				"x-test-model-header": "present",
 				"x-test-runtime-header": "resolved",
 			},
-			compactPath: "codex/responses/compact",
+			compactPath: "codex/responses",
 			compactUrl: buildCompactUrl("https://chatgpt.com/backend-api", "openai-codex-responses"),
 			replayPolicy: "codex-fresh-context",
 			currentModel: {
@@ -304,7 +420,7 @@ test("executeNativeCompaction propagates resolved request headers and codex auth
 	});
 
 	expect(result.ok).toBe(true);
-	expect(fetchArgs.url).toBe("https://chatgpt.com/backend-api/codex/responses/compact");
+	expect(fetchArgs.url).toBe("https://chatgpt.com/backend-api/codex/responses");
 	const headers = new Headers(fetchArgs.init?.headers);
 	expect(headers.get("x-test-model-header")).toBe("present");
 	expect(headers.get("x-test-runtime-header")).toBe("resolved");
@@ -313,8 +429,17 @@ test("executeNativeCompaction propagates resolved request headers and codex auth
 	expect(headers.get("originator")).toBe("pi");
 	expect(headers.get("openai-beta")).toBe("responses=experimental");
 	expect(headers.get("session_id")).toBe("session-compact-123");
+	expect(headers.get("x-codex-window-id")).toBe("session-compact-123:0");
+	expect(headers.get("x-codex-beta-features")).toContain("remote_compaction_v2");
+	expect(headers.get("accept")).toBe("text/event-stream");
 	expect(headers.get("x-client-request-id")).toBe("request-compact-456");
 	expect(headers.get("content-type")).toBe("application/json");
+	const requestBody = JSON.parse(String(fetchArgs.init?.body));
+	expect(requestBody.input.at(-1)).toEqual({ type: "compaction_trigger" });
+	expect(requestBody).toEqual(expect.objectContaining({ stream: true, store: false }));
+	if (result.ok) {
+		expect(result.compactedWindow.map((item) => (item as { type?: string }).type)).toEqual(["message", "compaction"]);
+	}
 });
 
 test("executeNativeCompaction uses a registered encrypted transport instead of direct fetch", async () => {

@@ -160,6 +160,18 @@ function warnUnsafeReplayOnce(ctx: ExtensionContext, reason: string): void {
 	);
 }
 
+function warnNativeCompactionFallback(
+	ctx: ExtensionContext,
+	failure: { reason: string; status?: number },
+): void {
+	if (!ctx.hasUI) return;
+	const status = failure.status === undefined ? "" : `, HTTP ${failure.status}`;
+	ctx.ui.notify(
+		`${EXTENSION_ID}: native compaction failed (${failure.reason}${status}); falling back to Pi summary compaction.`,
+		"warning",
+	);
+}
+
 function cloneCompactedWindow(window: readonly unknown[]): ResponsesInputItem[] | undefined {
 	if (!window.every(isRecord)) return undefined;
 	return window.map((item) => structuredClone(item) as ResponsesInputItem);
@@ -469,6 +481,7 @@ async function handleSessionBeforeCompact(event: SessionBeforeCompactEvent, piCo
 	});
 
 	if (compactResult.ok === false) {
+		if (compactResult.reason !== "aborted") warnNativeCompactionFallback(piContext, compactResult);
 		const stashed = compactResult.reason !== "aborted" && stashLatestNativeWindowForPiCompactionFallback({
 			ctx: piContext,
 			branchEntries,

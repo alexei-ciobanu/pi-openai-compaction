@@ -587,7 +587,7 @@ test("overflow compaction without retry preserves completed assistant output", a
 	expect(compactRequest.instructions).toContain("completed assistant response");
 });
 
-test("manual /compact reuses Codex v1 fields from the last matching Responses request", async () => {
+test("manual /compact reuses Codex fields from the last matching Responses request", async () => {
 	const { sessionBeforeCompact, beforeProviderRequest, compactCalls } = await loadHookHarness();
 	const model = { ...defaultModel };
 	const cachedPayload = {
@@ -1181,13 +1181,22 @@ test("failed native compact injects the previous native window into the Pi fallb
 			turnPrefixMessages: [],
 		},
 	};
+	const notifications: Array<{ message: string; level: string }> = [];
 	const ctx = createContext({
 		branchEntries: [keptUser, priorCompaction, tailUser],
+		hasUI: true,
 		model,
+		notifications,
 		systemPrompt: "Current instructions for failed native compact",
 	});
 
 	expect(await sessionBeforeCompact(event, ctx)).toBeUndefined();
+	expect(notifications).toEqual([
+		expect.objectContaining({
+			level: "warning",
+			message: expect.stringContaining("native compaction failed (network-error)"),
+		}),
+	]);
 	const piFallbackPayload = {
 		model: model.id,
 		input: [

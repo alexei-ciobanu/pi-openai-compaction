@@ -14,7 +14,7 @@ export type NativeCompactionTransportApiFamily =
 /**
  * Provider replay contracts are documented in docs/provider-compaction-contracts.md.
  * Keep these names explicit: upstream providers do not share one prompt-refresh
- * contract even though they expose similarly shaped compact endpoints.
+ * contract even when they expose similarly shaped output items.
  */
 export type NativeCompactionReplayPolicy =
 	| "canonical-window"

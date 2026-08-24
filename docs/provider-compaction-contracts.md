@@ -8,7 +8,7 @@ Review it whenever an upstream evidence snapshot changes.
 | Provider | Policy | Replay layout |
 |---|---|---|
 | OpenAI API (`openai`) | `canonical-window` | complete compact endpoint output, unchanged and in order; live post-compaction tail |
-| OpenAI Codex subscription (`openai-codex`) | `codex-fresh-context` | compact output after stale prompt items are removed; fresh current Pi/Codex prompt context; live tail; provider-authored trailing prompt items |
+| OpenAI Codex subscription (`openai-codex`) | `codex-fresh-context` | retained user messages plus the Responses compaction v2 item; fresh current Pi/Codex prompt context; live tail; provider-authored trailing prompt items |
 | xAI (`xai`) | `xai-compaction-head` | complete singleton compact output as the new head; live post-compaction tail |
 
 Custom native-compaction transports must advertise one of these policies per model. The E2EE relay derives it from
@@ -34,16 +34,26 @@ This policy deliberately does not assume that the opaque compaction item is the 
 
 ## OpenAI Codex: `codex-fresh-context`
 
-Codex refreshes dynamic developer, permissions, and environment context instead of treating stale prompt items from
-remote compact output as authoritative. The extension mirrors that behavior by removing returned system/developer
-message items and placing the current prompt context after the compacted window and before the live user tail.
+Codex now performs remote compaction through a streamed normal Responses request. The client appends a
+`{"type":"compaction_trigger"}` input item and sends the `remote_compaction_v2` beta feature, then extracts exactly one
+opaque `compaction` item from the SSE response. It retains up to approximately 64,000 tokens of recent real user
+messages—including image-only messages—ahead of that item. Text accounting follows Codex's UTF-8-byte approximation
+of four bytes per token. Codex contextual user fragments (for example environment, AGENTS, shell-command, and internal
+context wrappers) are removed before budgeting, while visible hook prompts remain eligible for retention.
 
-Primary evidence, pinned to OpenAI Codex commit
-[`966932124c243aab71719c269d79305844f35814`](https://github.com/openai/codex/tree/966932124c243aab71719c269d79305844f35814):
+Codex refreshes dynamic developer, permissions, and environment context instead of treating stale prompt items as
+authoritative. The extension places the current prompt context after the compacted window and before the live user tail.
 
-- [`process_compacted_history` removes stale developer context](https://github.com/openai/codex/blob/966932124c243aab71719c269d79305844f35814/codex-rs/core/src/compact_remote.rs#L270-L320)
-- [Normal post-compaction layout: compaction, fresh developer/context, user](https://github.com/openai/codex/blob/966932124c243aab71719c269d79305844f35814/codex-rs/core/tests/suite/snapshots/all__suite__compact_remote__remote_manual_compact_with_history_shapes.snap#L13-L17)
-- [Mid-turn layout can keep fresh context before the compaction item](https://github.com/openai/codex/blob/966932124c243aab71719c269d79305844f35814/codex-rs/core/tests/suite/snapshots/all__suite__compact_remote__remote_mid_turn_compaction_summary_only_reinjects_context_shapes.snap#L14-L17)
+Primary evidence:
+
+- [Codex Responses compaction v2 implementation](https://github.com/openai/codex/pull/27573)
+- [Pinned v2 replacement-history implementation and retention tests](https://github.com/openai/codex/blob/0b768f5016684ccf0266aef513ff7f7bdfcc5aa2/codex-rs/core/src/compact_remote_v2.rs)
+- Earlier replay-layout evidence pinned to OpenAI Codex commit
+  [`966932124c243aab71719c269d79305844f35814`](https://github.com/openai/codex/tree/966932124c243aab71719c269d79305844f35814):
+
+  - [`process_compacted_history` removes stale developer context](https://github.com/openai/codex/blob/966932124c243aab71719c269d79305844f35814/codex-rs/core/src/compact_remote.rs#L270-L320)
+  - [Normal post-compaction layout: compaction, fresh developer/context, user](https://github.com/openai/codex/blob/966932124c243aab71719c269d79305844f35814/codex-rs/core/tests/suite/snapshots/all__suite__compact_remote__remote_manual_compact_with_history_shapes.snap#L13-L17)
+  - [Mid-turn layout can keep fresh context before the compaction item](https://github.com/openai/codex/blob/966932124c243aab71719c269d79305844f35814/codex-rs/core/tests/suite/snapshots/all__suite__compact_remote__remote_mid_turn_compaction_summary_only_reinjects_context_shapes.snap#L14-L17)
 
 Pi's normal post-compaction provider request corresponds to the first layout. The fallback-summary injection path keeps
 fresh context before the older compacted window, corresponding to the mid-turn case.

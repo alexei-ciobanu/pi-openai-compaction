@@ -8,7 +8,7 @@ This fork supports:
 | Provider | Replay behavior |
 |---|---|
 | OpenAI API | Replays the provider's canonical compacted window unchanged. |
-| OpenAI Codex | Removes stale prompt context and injects the current Pi/Codex context. |
+| OpenAI Codex | Uses Responses compaction v2, removes stale prompt context, and injects the current Pi/Codex context. |
 | xAI | Replays the compacted item as the new conversation head. |
 | [`pi-model-relay-e2ee`](https://github.com/alexei-ciobanu/pi-model-relay-e2ee) | Performs the applicable policy on the authenticated relay host. |
 
@@ -43,10 +43,14 @@ pi -e git:github.com/alexei-ciobanu/pi-openai-compaction
 
 When Pi compacts a supported model's context, the extension:
 
-1. sends the current conversation to the provider's native compact endpoint;
+1. sends the current conversation through the provider's native compaction protocol;
 2. stores the returned opaque compacted window in Pi's compaction entry;
 3. replaces Pi's summary-based history on subsequent requests with the provider-specific replay layout; and
 4. falls back to normal Pi compaction if native compaction is unavailable or fails.
+
+Codex compaction uses a streamed normal Responses request with a trailing `compaction_trigger` and the
+`remote_compaction_v2` feature. OpenAI API and xAI models continue to use their documented standalone compact endpoints.
+When native compaction fails, the extension displays a warning before allowing Pi's summary compaction fallback.
 
 It works for manual `/compact` operations and Pi's automatic overflow compaction. It does not schedule retries or
 continuations itself.
