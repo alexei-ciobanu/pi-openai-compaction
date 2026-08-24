@@ -44,6 +44,9 @@ context wrappers) are removed before budgeting, while visible hook prompts remai
 Codex refreshes dynamic developer, permissions, and environment context instead of treating stale prompt items as
 authoritative. The extension places the current prompt context after the compacted window and before the live user tail.
 
+The endpoint migration, public-API distinction, request/response flow, and operational diagnosis steps are recorded in
+[`codex-remote-compaction-v2.md`](codex-remote-compaction-v2.md).
+
 Primary evidence:
 
 - [Codex Responses compaction v2 implementation](https://github.com/openai/codex/pull/27573)

@@ -52,6 +52,10 @@ Codex compaction uses a streamed normal Responses request with a trailing `compa
 `remote_compaction_v2` feature. OpenAI API and xAI models continue to use their documented standalone compact endpoints.
 When native compaction fails, the extension displays a warning before allowing Pi's summary compaction fallback.
 
+The public OpenAI `/v1/responses/compact` endpoint and the Codex subscription backend are different contracts. See the
+[`Codex remote compaction v2 migration note`](docs/codex-remote-compaction-v2.md) for the endpoint distinction, wire
+flow, opaque-checkpoint behavior, encryption layers, and a diagnosis checklist for unexpected Pi fallback.
+
 It works for manual `/compact` operations and Pi's automatic overflow compaction. It does not schedule retries or
 continuations itself.
 
