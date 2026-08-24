@@ -1,8 +1,8 @@
 {
   "name": "@jordyvd/pi-openai-compaction",
-	"version": "0.7.0",
+	"version": "0.8.0",
   "type": "module",
-  "description": "OpenAI-compatible native standalone compaction replay for Pi.",
+	"description": "Provider-native OpenAI-compatible compaction replay for Pi.",
   "author": "Jordy Van Domselaar",
   "license": "MIT",
   "publishConfig": {
@@ -27,6 +27,7 @@
     "index.ts",
     "settings.json",
     "src/compact-client.ts",
+		"src/codex-remote-compaction-v2.ts",
     "src/compaction-output.ts",
     "src/debug.ts",
     "src/details-store.ts",

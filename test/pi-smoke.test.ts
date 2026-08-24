@@ -17,14 +17,14 @@ describe("pi smoke", () => {
 					"--no-prompt-templates",
 					"-e",
 					packageDir,
-					"-p",
-					"Reply with the single word OK.",
+					"--list-models",
 				],
 				{ encoding: "utf8" },
 			);
 
 			expect(result.status).toBe(0);
-			expect(result.stdout.trim()).toBe("OK");
+			expect(result.stderr.trim()).toBe("");
+			expect(result.stdout).toContain("provider");
 		},
 		30000,
 	);

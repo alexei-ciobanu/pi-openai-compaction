@@ -9,7 +9,7 @@ import {
 export const DEFAULT_SUPPORTED_PROVIDERS = ["openai", "openai-codex", "xai"] as const;
 export const DEFAULT_SUPPORTED_APIS = ["openai-responses", "openai-codex-responses"] as const;
 const OPENAI_COMPACT_PATH = "responses/compact";
-const CODEX_COMPACT_PATH = "codex/responses/compact";
+const CODEX_COMPACT_PATH = "codex/responses";
 
 type BuiltInSupportedProvider = (typeof DEFAULT_SUPPORTED_PROVIDERS)[number];
 type DefaultSupportedApi = (typeof DEFAULT_SUPPORTED_APIS)[number];
@@ -94,10 +94,10 @@ function buildOpenAICompactUrl(baseUrl: string): string {
 function buildCodexCompactUrl(baseUrl: string): string {
 	const normalized = normalizeBaseUrl(baseUrl) ?? baseUrl;
 	if (normalized.endsWith("/codex/responses")) {
-		return `${normalized}/compact`;
+		return normalized;
 	}
 	if (normalized.endsWith("/codex")) {
-		return `${normalized}/responses/compact`;
+		return `${normalized}/responses`;
 	}
 	return `${normalized}/${CODEX_COMPACT_PATH}`;
 }

@@ -1,4 +1,10 @@
 import { randomUUID } from "node:crypto";
+import {
+	applyCodexRemoteCompactionV2Headers,
+	buildCodexRemoteCompactionV2Request,
+	normalizeCodexRemoteCompactionV2Response,
+	parseCodexRemoteCompactionV2Sse,
+} from "./codex-remote-compaction-v2.ts";
 import { writeDebugArtifact } from "./debug";
 import type { NativeCompactionRuntime } from "./runtime";
 import type { NativeCompactionRequestBody } from "./serializer";
@@ -170,6 +176,7 @@ function toHeaders(
 		headers.set("originator", "pi");
 		headers.set("user-agent", buildCodexUserAgent());
 		headers.set("openai-beta", "responses=experimental");
+		applyCodexRemoteCompactionV2Headers(headers, { sessionId });
 	}
 
 	return Object.fromEntries(headers.entries());
@@ -224,6 +231,7 @@ export async function executeNativeCompaction(
 	}
 
 	try {
+		const directCodexRemoteV2 = !runtime.compactTransport && runtime.apiFamily === "openai-codex-responses";
 		const transportResponse = runtime.compactTransport
 			? await runtime.compactTransport.executeCompact({
 				model: runtime.model,
@@ -246,12 +254,22 @@ export async function executeNativeCompaction(
 			const response = await fetch(runtime.compactUrl, {
 				method: "POST",
 				headers,
-				body: JSON.stringify(request),
+				body: JSON.stringify(
+					directCodexRemoteV2 ? buildCodexRemoteCompactionV2Request(request, sessionId) : request,
+				),
 				signal: requestController.signal,
 			});
 			responseStatus = response.status;
 			responseOk = response.ok;
 			responseText = await response.text();
+			if (responseOk && directCodexRemoteV2) {
+				responseText = JSON.stringify(
+					normalizeCodexRemoteCompactionV2Response(
+						request,
+						parseCodexRemoteCompactionV2Sse(responseText),
+					),
+				);
+			}
 			responseHeaders = {};
 			response.headers.forEach((value, key) => {
 				responseHeaders[key] = value;
