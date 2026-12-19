@@ -643,6 +643,15 @@ test("native replay live tail drops transient goal continuation and UI custom en
 	]);
 });
 
+test("Pi system messages are not tool results or duplicate compaction instructions", async () => {
+	const { serializeMessagesToResponsesInput } = await loadSerializerModule();
+	const user = { role: "user", content: "hello", timestamp: 1 };
+	const system = { role: "system", content: "Be brief", timestamp: 0 };
+	expect(serializeMessagesToResponsesInput(baseModel as never, [system, user] as never)).toEqual(
+		serializeMessagesToResponsesInput(baseModel as never, [user] as never),
+	);
+});
+
 test("serializer gives multiple unsigned assistant text blocks unique fallback ids", async () => {
 	const { serializeMessagesToResponsesInput } = await loadSerializerModule();
 	const input = serializeMessagesToResponsesInput(baseModel as never, [

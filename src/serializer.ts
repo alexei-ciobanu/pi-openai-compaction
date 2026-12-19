@@ -170,7 +170,8 @@ export function serializeMessagesToResponsesInput<TApi extends Api>(
 	messages: AgentMessage[],
 	options: SerializeResponsesMessagesOptions = {},
 ): ResponsesInputItem[] {
-	const llmMessages = convertToLlm(filterTransientGoalCustomMessages(messages));
+	// Pi 1.x includes the system prompt in history. Instructions are supplied separately.
+	const llmMessages = convertToLlm(filterTransientGoalCustomMessages(messages).filter((m) => m.role !== "system"));
 	const transformedMessages = transformMessagesForResponses(llmMessages);
 	const input: ResponsesInputItem[] = [];
 
