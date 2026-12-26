@@ -18,10 +18,12 @@ import {
 	type ResponsesInputMessageItem,
 } from "./serializer";
 
+type PromptEnvelopeItem = ResponsesInputMessageItem | { type: "additional_tools"; role: "developer"; tools: unknown[] };
+
 export type FreshAuthoritativePreamble = {
 	instructions?: string;
-	leadingInput: ResponsesInputMessageItem[];
-	trailingInput: ResponsesInputMessageItem[];
+	leadingInput: PromptEnvelopeItem[];
+	trailingInput: PromptEnvelopeItem[];
 };
 
 export type SerializedReplaySlice = {
@@ -34,8 +36,8 @@ export type NativeReplaySegments = {
 	boundaryIndex: number;
 	firstKeptEntryIndex: number;
 	instructions?: string;
-	freshPreamble: ResponsesInputMessageItem[];
-	trailingPreamble: ResponsesInputMessageItem[];
+	freshPreamble: PromptEnvelopeItem[];
+	trailingPreamble: PromptEnvelopeItem[];
 	compactionSummary: ResponsesInputItem[];
 	preCompactionKeptWindow: SerializedReplaySlice;
 	compactedWindow: unknown[];
@@ -82,7 +84,6 @@ type ReplayMatch = {
 	preCompactionKept: ReplayMessageSet;
 	postCompactionTail: ReplayMessageSet;
 	actualPostCompactionTail: ResponsesInputItem[];
-	extraPostCompactionTail: ResponsesInputItem[];
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -120,26 +121,6 @@ function isResponsesInputMessageItem(value: unknown): value is ResponsesInputMes
 
 	const { content } = value;
 	return typeof content === "string" || (Array.isArray(content) && content.every(isResponsesInputContentItem));
-}
-
-function cloneResponsesInputContentItem(item: ResponsesInputContentItem): ResponsesInputContentItem {
-	return item.type === "input_text"
-		? {
-			type: "input_text",
-			text: item.text,
-		}
-		: {
-			type: "input_image",
-			detail: "auto",
-			image_url: item.image_url,
-		};
-}
-
-function cloneResponsesInputMessageItem(item: ResponsesInputMessageItem): ResponsesInputMessageItem {
-	return {
-		role: item.role,
-		content: typeof item.content === "string" ? item.content : item.content.map(cloneResponsesInputContentItem),
-	};
 }
 
 function cloneStructuredValue(value: unknown): unknown {
@@ -307,12 +288,17 @@ function toReplayAgentMessage(entry: SessionEntry): AgentMessage | undefined {
 	return undefined;
 }
 
-function isPromptEnvelopeItem(item: unknown): item is ResponsesInputMessageItem {
+function isPromptEnvelopeItem(item: unknown): item is PromptEnvelopeItem {
+	// Pi can put tool definitions before the developer text on Codex requests.
+	if (isRecord(item) && item.type === "additional_tools") {
+		return item.role === "developer" && Array.isArray(item.tools);
+	}
 	return isResponsesInputMessageItem(item) && isPreambleRole(item.role);
 }
 
 export function extractFreshAuthoritativePreamble(
 	payload: ResponsesCompatibleRequestPayload,
+	allowInlineUpdates = false,
 ): FreshAuthoritativePreamble | undefined {
 	if (payload.instructions !== undefined && typeof payload.instructions !== "string") {
 		return undefined;
@@ -332,7 +318,9 @@ export function extractFreshAuthoritativePreamble(
 		trailingBoundary -= 1;
 	}
 
-	for (let index = leadingBoundary; index < trailingBoundary; index++) {
+	// Pi may insert incremental tool and prompt updates between Codex turns.
+	// Leave them in the conversation slice to preserve their exact position.
+	for (let index = leadingBoundary; !allowInlineUpdates && index < trailingBoundary; index++) {
 		if (isPromptEnvelopeItem(payload.input[index])) {
 			return undefined;
 		}
@@ -340,10 +328,8 @@ export function extractFreshAuthoritativePreamble(
 
 	return {
 		...(typeof payload.instructions === "string" ? { instructions: payload.instructions } : {}),
-		leadingInput: payload.input.slice(0, leadingBoundary).map((item) => cloneResponsesInputMessageItem(item as ResponsesInputMessageItem)),
-		trailingInput: payload.input
-			.slice(trailingBoundary)
-			.map((item) => cloneResponsesInputMessageItem(item as ResponsesInputMessageItem)),
+		leadingInput: structuredClone(payload.input.slice(0, leadingBoundary)) as PromptEnvelopeItem[],
+		trailingInput: structuredClone(payload.input.slice(trailingBoundary)) as PromptEnvelopeItem[],
 	};
 }
 
@@ -452,28 +438,31 @@ function findReplayMatch<TApi extends Api>(args: {
 
 	for (const preCompactionKept of preCompactionVariants) {
 		for (const postCompactionTail of postCompactionVariants) {
-			const expectedBeforeTrailing: ResponsesInputItem[] = [
-				...args.freshPreamble.leadingInput,
-				...compactionSummaryInput,
-				...preCompactionKept.input,
-				...postCompactionTail.input,
-			];
-			const originalPiReplayInput: ResponsesInputItem[] = [...expectedBeforeTrailing, ...args.freshPreamble.trailingInput];
-			const tailEndIndex = args.payloadInput.length - args.freshPreamble.trailingInput.length;
-			const prefixMatches = areEquivalentValues(args.payloadInput.slice(0, expectedBeforeTrailing.length), expectedBeforeTrailing);
-			const trailingMatches = areEquivalentValues(args.payloadInput.slice(tailEndIndex), args.freshPreamble.trailingInput);
+			const prefix = [...args.freshPreamble.leadingInput, ...compactionSummaryInput, ...preCompactionKept.input];
+			const tailEnd = args.payloadInput.length - args.freshPreamble.trailingInput.length;
+			if (tailEnd < prefix.length || !areEquivalentValues(args.payloadInput.slice(0, prefix.length), prefix)) continue;
 
-			if (prefixMatches && trailingMatches && tailEndIndex >= expectedBeforeTrailing.length) {
-				const actualPostCompactionTail = cloneResponsesInputSlice(
-					args.payloadInput.slice(
-						args.freshPreamble.leadingInput.length + compactionSummaryInput.length + preCompactionKept.input.length,
-						tailEndIndex,
-					),
-				);
-				const extraPostCompactionTail = cloneResponsesInputSlice(args.payloadInput.slice(expectedBeforeTrailing.length, tailEndIndex));
-				if (!actualPostCompactionTail || !extraPostCompactionTail) return undefined;
-				return { originalPiReplayInput, preCompactionKept, postCompactionTail, actualPostCompactionTail, extraPostCompactionTail };
-			}
+			// Session entries omit Pi's incremental prompt/tool updates. Match the
+			// conversation around them, but replay the original, ordered wire items.
+			const tail = args.payloadInput.slice(prefix.length, tailEnd);
+			let cursor = 0;
+			const matches = postCompactionTail.input.every((expected) => {
+				while (cursor < tail.length) {
+					const item = tail[cursor++];
+					if (areEquivalentValues(item, expected)) return true;
+					if (!isPromptEnvelopeItem(item)) return false;
+				}
+				return false;
+			});
+			if (!matches) continue;
+
+			const actualPostCompactionTail = cloneResponsesInputSlice(tail);
+			const originalPiReplayInput = cloneResponsesInputSlice([
+				...args.payloadInput.slice(0, prefix.length + cursor),
+				...args.freshPreamble.trailingInput,
+			]);
+			if (!actualPostCompactionTail || !originalPiReplayInput) return undefined;
+			return { originalPiReplayInput, preCompactionKept, postCompactionTail, actualPostCompactionTail };
 		}
 	}
 
@@ -547,7 +536,7 @@ function buildNativeReplaySegmentsInternal<TApi extends Api>(args: {
 		};
 	}
 
-	const freshPreamble = extractFreshAuthoritativePreamble(args.payload);
+	const freshPreamble = extractFreshAuthoritativePreamble(args.payload, args.replayPolicy === "codex-fresh-context");
 	if (!freshPreamble) {
 		return {
 			ok: false,
@@ -571,13 +560,6 @@ function buildNativeReplaySegmentsInternal<TApi extends Api>(args: {
 		.slice(boundaryIndex + 1)
 		.some((entry) => entry.type === "compaction");
 	if (newerCompactionEntry) {
-		const freshPreamble = extractFreshAuthoritativePreamble(args.payload);
-		if (!freshPreamble) {
-			return {
-				ok: false,
-				reason: "unsupported-instructions",
-			};
-		}
 		const compactionSummaryInput = serializeMessagesToResponsesInput(args.model, [createCompactionSummaryAgentMessage(args.compactionEntry)]);
 		const lenientReplay = buildLenientNativeReplayPayload({ payload: args.payload, freshPreamble, compactedWindow, compactionSummaryInput });
 		const originalPiReplayInput = cloneResponsesInputSlice(args.payload.input);
@@ -625,7 +607,6 @@ function buildNativeReplaySegmentsInternal<TApi extends Api>(args: {
 
 	const preCompactionEntries = args.branchEntries.slice(firstKeptEntryIndex, boundaryIndex);
 	const postCompactionEntries = args.branchEntries.slice(boundaryIndex + 1);
-	const contextPostCompactionTailMessages = collectReplayMessages(postCompactionEntries);
 	const compactionSummaryMessage = createCompactionSummaryAgentMessage(args.compactionEntry);
 	const replayMatch = findReplayMatch({
 		model: args.model,
@@ -706,10 +687,6 @@ function buildNativeReplaySegmentsInternal<TApi extends Api>(args: {
 		),
 	);
 	const actualPostCompactionTail = replayMatch.actualPostCompactionTail;
-	const contextPostCompactionTail = [
-		...serializeMessagesToResponsesInput(args.model, contextPostCompactionTailMessages),
-		...replayMatch.extraPostCompactionTail,
-	];
 	if (!actualCompactionSummary || !actualPreCompactionKeptWindow || !actualPostCompactionTail) {
 		return {
 			ok: false,
@@ -724,8 +701,8 @@ function buildNativeReplaySegmentsInternal<TApi extends Api>(args: {
 	);
 	const postCompactionTail = createReplaySlice(
 		postCompactionEntries,
-		contextPostCompactionTailMessages,
-		contextPostCompactionTail,
+		replayMatch.postCompactionTail.messages,
+		actualPostCompactionTail,
 	);
 
 	const replayInput =
@@ -733,10 +710,10 @@ function buildNativeReplaySegmentsInternal<TApi extends Api>(args: {
 			? [
 					...compactedWindow,
 					...freshPreamble.leadingInput,
-					...contextPostCompactionTail,
+					...actualPostCompactionTail,
 					...freshPreamble.trailingInput,
 				]
-			: [...compactedWindow, ...contextPostCompactionTail];
+			: [...compactedWindow, ...actualPostCompactionTail];
 	const { instructions: _instructions, ...payloadWithoutInstructions } = args.payload;
 	return {
 		ok: true,

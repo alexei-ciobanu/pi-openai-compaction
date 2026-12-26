@@ -1274,6 +1274,8 @@ test("trailing provider-authored developer prompts survive native replay in plac
 		freshPreamble: "Fresh preamble before replay",
 		trailingPreamble: ["# Juice: 0 !important"],
 	});
+	const tools = { type: "additional_tools", role: "developer", tools: [{ type: "function", name: "read" }] };
+	payload.input.unshift(tools);
 	const rewritten = (await beforeProviderRequest(
 		{ payload },
 		createContext({ branchEntries, model, systemPrompt: payload.instructions }),
@@ -1282,8 +1284,31 @@ test("trailing provider-authored developer prompts survive native replay in plac
 	const trailingPrompt = payload.input[payload.input.length - 1];
 
 	expect(rewritten.instructions).toBe("Current instructions with trailing provider hint");
-	expect(rewritten.input).toEqual([...compactedWindow, payload.input[0], ...expectedTail, trailingPrompt]);
+	expect(rewritten.input).toEqual([...compactedWindow, tools, payload.input[1], ...expectedTail, trailingPrompt]);
 	expect(rewritten.input[rewritten.input.length - 1]).toEqual(trailingPrompt);
+});
+
+test("Codex replays incremental tools and developer updates in place without repeating kept history", async () => {
+	const { beforeProviderRequest } = await loadHookHarness();
+	const model = { ...defaultModel, reasoning: true };
+	const kept = createUserEntry("kept", "Already compacted");
+	const compactedWindow = [{ type: "compaction", encrypted_content: "checkpoint" }];
+	const compactionEntry = createCompactionEntry({ id: "boundary", firstKeptEntryId: kept.id, model, compactedWindow });
+	const first = createUserEntry("first", "Inspect the file");
+	const next = createUserEntry("next", "Now edit it");
+	const branchEntries = [kept, compactionEntry, first, next];
+	const payload = await buildPiReplayPayload({
+		model, branchEntries, compactionEntry, instructions: "Current instructions", freshPreamble: "Current prompt",
+	});
+	const notice = { role: "developer", content: "More tools are available" };
+	const update = { type: "additional_tools", role: "developer", tools: [{ type: "function", name: "edit" }] };
+	payload.input.splice(-1, 0, notice, update);
+	const rewritten = (await beforeProviderRequest(
+		{ payload },
+		createContext({ branchEntries, model, systemPrompt: payload.instructions }),
+	)) as { input: unknown[] };
+	const [firstInput, nextInput] = await serializeResponsesInput(model, [toReplayMessage(first), toReplayMessage(next)]);
+	expect(rewritten.input).toEqual([...compactedWindow, payload.input[0], firstInput, notice, update, nextInput]);
 });
 
 test("multi-turn follow-up survives restart/resume while preserving tool/result pairing and assistant phases", async () => {
