@@ -1,9 +1,12 @@
 # pi-openai-compaction
 
-A [Pi](https://github.com/badlogic/pi-mono) extension that uses providers' native Responses compaction APIs instead of
+A [Pi](https://pi.dev) extension that uses providers' native Responses compaction APIs instead of
 replacing compacted history with a text summary.
 
-This fork supports:
+Alexei Ciobanu maintains this fork of [Jordy Van Domselaar's original extension](https://github.com/unstableneutron/pi-openai-compaction).
+Install it directly from GitHub. The version in `package.json` tracks [changes to this fork](CHANGELOG.md), not npm releases.
+
+Supported providers:
 
 | Provider | Replay behavior |
 |---|---|
@@ -30,7 +33,7 @@ Install either this fork or the upstream package—not both. If upstream is alre
 fork, run:
 
 ```bash
-pi update --extensions
+pi update git:github.com/alexei-ciobanu/pi-openai-compaction
 ```
 
 To try the extension without installing it:

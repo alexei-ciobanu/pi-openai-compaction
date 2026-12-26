@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { AgentMessage } from "@mariozechner/pi-agent-core";
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { convertToLlm, type CompactionPreparation } from "@earendil-works/pi-coding-agent";
 import type {
 	Api,
@@ -12,7 +12,7 @@ import type {
 	ToolCall,
 	ToolResultMessage,
 	UserMessage,
-} from "@mariozechner/pi-ai";
+} from "@earendil-works/pi-ai";
 import type { ResponsesCompatibleRequestPayload } from "./runtime";
 
 /**

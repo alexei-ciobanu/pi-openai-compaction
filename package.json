@@ -1,59 +1,33 @@
 {
-  "name": "@jordyvd/pi-openai-compaction",
-	"version": "0.8.0",
+  "name": "pi-openai-compaction",
+  "version": "0.9.0",
+  "private": true,
   "type": "module",
-	"description": "Provider-native OpenAI-compatible compaction replay for Pi.",
-  "author": "Jordy Van Domselaar",
-  "license": "MIT",
-  "publishConfig": {
-    "access": "public"
+  "description": "Native Responses compaction for OpenAI, Codex and xAI in Pi.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/alexei-ciobanu/pi-openai-compaction.git"
   },
-  "keywords": [
-    "pi-package",
-    "pi-extension",
-    "openai",
-    "xai",
-    "grok",
-    "compaction",
-    "codex",
-    "responses"
+  "author": "Alexei Ciobanu",
+  "contributors": [
+    "Jordy Van Domselaar"
   ],
+  "license": "MIT",
   "pi": {
     "extensions": [
       "./index.ts"
     ]
   },
-  "files": [
-    "index.ts",
-    "settings.json",
-    "src/compact-client.ts",
-		"src/codex-remote-compaction-v2.ts",
-    "src/compaction-output.ts",
-    "src/debug.ts",
-    "src/details-store.ts",
-    "src/extension-runtime.ts",
-    "src/payload-rewrite.ts",
-    "src/request-template.ts",
-    "src/runtime.ts",
-    "src/serializer.ts",
-    "src/settings.ts",
-    "src/supported-environment.ts",
-    "src/transport.ts",
-		"src/types.ts",
-		"docs",
-		"scripts/upstream-docs.mjs",
-		"README.md",
-    "LICENSE"
-  ],
   "scripts": {
-		"test": "bun test",
-		"test:coverage": "bun test --coverage --coverage-reporter=text --coverage-reporter=lcov && node ./scripts/check-lcov.mjs ./coverage/lcov.info",
-		"test:pi": "bun test ./test/pi-smoke.test.ts",
-		"upstream:check": "node ./scripts/upstream-docs.mjs check",
-		"upstream:update": "node ./scripts/upstream-docs.mjs update"
+    "test": "bun test",
+    "test:coverage": "bun test --coverage --coverage-reporter=text --coverage-reporter=lcov && node ./scripts/check-lcov.mjs ./coverage/lcov.info",
+    "test:pi": "bun test ./test/pi-smoke.test.ts",
+    "upstream:check": "node ./scripts/upstream-docs.mjs check",
+    "upstream:update": "node ./scripts/upstream-docs.mjs update"
   },
   "peerDependencies": {
-    "@mariozechner/pi-ai": "*",
-    "@earendil-works/pi-coding-agent": ">=0.79.10"
+    "@earendil-works/pi-agent-core": "*",
+    "@earendil-works/pi-ai": "*",
+    "@earendil-works/pi-coding-agent": "*"
   }
 }

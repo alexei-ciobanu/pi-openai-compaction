@@ -19,4 +19,4 @@ After reviewing a reported diff and updating the implementation or provider cont
 bun run upstream:update
 ```
 
-Never update snapshots automatically in ordinary CI. The scheduled drift workflow only reports differences.
+Snapshot checks and updates are manual. Review changes before committing a new baseline.
