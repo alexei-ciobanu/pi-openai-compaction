@@ -542,7 +542,7 @@ test("compact request timeout supports environment overrides", () => {
 	}
 });
 
-test("debug artifacts use private directory and file permissions", () => {
+test("debug artifacts persist event data and use private POSIX permissions where supported", () => {
 	const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "pi-native-compact-artifacts-"));
 	try {
 		const artifactRoot = path.join(tempRoot, "artifacts");
@@ -558,6 +558,10 @@ test("debug artifacts use private directory and file permissions", () => {
 		);
 
 		expect(artifactPath).toBeDefined();
+		const artifact = JSON.parse(fs.readFileSync(artifactPath!, "utf8"));
+		expect(artifact.data.event).toBe("permissions-test");
+		// Windows uses ACLs; stat does not report POSIX owner/group permissions.
+		if (process.platform === "win32") return;
 		expect(fs.statSync(artifactRoot).mode & 0o777).toBe(0o700);
 		expect(fs.statSync(path.dirname(artifactPath!)).mode & 0o777).toBe(0o700);
 		expect(fs.statSync(artifactPath!).mode & 0o777).toBe(0o600);
